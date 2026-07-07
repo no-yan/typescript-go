@@ -6,21 +6,26 @@ import (
 )
 
 // NameResolver is the arena port of binder.NameResolver's core resolution
-// algorithm. Structure mirrors internal/binder/nameresolver.go.
+// algorithm. Structure mirrors internal/binder/nameresolver.go. With a
+// ProgramSymbols attached (NewProgramNameResolver) it also applies the
+// checker's merged-symbol redirect at each table lookup and falls back to
+// the global symbol table, mirroring checker.getSymbol/createNameResolver.
 //
 // Scope limits (report-relevant):
 //   - Diagnostics and the checker callbacks (Error, SymbolReferenced,
 //     OnPropertyWithInvalidInitializer, On*ResolvedSymbol) are not ported;
 //     with a nil nameNotFoundMessage the oracle's return value is unaffected
 //     by them, so lockstep on return values is exact.
-//   - Globals are not ported (file-crossing merge state lives in the
-//     checker); resolution behaves as excludeGlobals=true.
+//   - The alias-target fallback in checker.getSymbol (returning an alias
+//     whose *target's* flags match the meaning) is not ported: it requires
+//     alias resolution. Lockstep counts these separately.
 //   - The JS require-call fallback (RequireSymbol) is not ported.
-//   - Custom Lookup/GetSymbolOfDeclaration hooks (merged symbols, aliases)
-//     are not ported; the defaults are.
 type NameResolver struct {
 	b       *Binder // predicate/helper reuse; no bind state is touched
 	options *core.CompilerOptions
+
+	ps  *ProgramSymbols
+	aid ArenaId
 
 	nameArguments StrIndex
 	nameConst     StrIndex
@@ -32,8 +37,22 @@ type NameResolver struct {
 
 const argumentsSymbolSentinel = ^SymbolIndex(0)
 
-// NewNameResolver builds a resolver over a bound arena.
+// ArgumentsRef is the cross-arena sentinel for the `arguments` symbol.
+var ArgumentsRef = SymbolRef{Arena: ^ArenaId(0), Sym: argumentsSymbolSentinel}
+
+// NewNameResolver builds a per-file resolver over a bound arena (no globals).
 func NewNameResolver(a *Arena, sa *SymbolArena, opts BindOptions, options *core.CompilerOptions) *NameResolver {
+	return newNameResolver(a, sa, opts, options, nil, 1)
+}
+
+// NewProgramNameResolver builds a resolver for one file of a program, with
+// merged-symbol redirects and the global symbol table.
+func NewProgramNameResolver(ps *ProgramSymbols, aid ArenaId, options *core.CompilerOptions) *NameResolver {
+	f := ps.Files[aid]
+	return newNameResolver(f.Arena, f.Syms, f.Opts, options, ps, aid)
+}
+
+func newNameResolver(a *Arena, sa *SymbolArena, opts BindOptions, options *core.CompilerOptions, ps *ProgramSymbols, aid ArenaId) *NameResolver {
 	b := &Binder{a: a, sa: sa, fa: sa.Flow, root: 1, opts: opts}
 	// The resolver reuses Binder helpers; interned names they consult must be
 	// populated on the shell too.
@@ -42,24 +61,36 @@ func NewNameResolver(a *Arena, sa *SymbolArena, opts BindOptions, options *core.
 	return &NameResolver{
 		b:               b,
 		options:         options,
+		ps:              ps,
+		aid:             aid,
 		nameArguments:   a.Intern("arguments"),
 		nameConst:       a.Intern("const"),
 		ArgumentsSymbol: argumentsSymbolSentinel,
 	}
 }
 
-// Resolve mirrors (*binder.NameResolver).Resolve with nameNotFoundMessage
-// nil, isUse=false and excludeGlobals=true.
+// Resolve is the per-file API (no globals): returns a SymbolIndex in this
+// file's arena, or the ArgumentsSymbol sentinel.
 func (r *NameResolver) Resolve(location NodeIndex, name StrIndex, meaning ast.SymbolFlags) SymbolIndex {
+	ref := r.ResolveRef(location, name, meaning)
+	if ref == ArgumentsRef {
+		return argumentsSymbolSentinel
+	}
+	return ref.Sym
+}
+
+// ResolveRef mirrors (*binder.NameResolver).Resolve with nameNotFoundMessage
+// nil and excludeGlobals = (r.ps == nil).
+func (r *NameResolver) ResolveRef(location NodeIndex, name StrIndex, meaning ast.SymbolFlags) SymbolRef {
 	b := r.b
 	a := b.a
-	var result SymbolIndex
+	var result SymbolRef
 	var lastLocation NodeIndex
 	nameIsConst := name == r.nameConst
 loop:
 	for location != 0 {
 		if nameIsConst && r.isConstAssertion(location) {
-			return 0
+			return SymbolRef{}
 		}
 		if (a.Kind(location) == ast.KindModuleDeclaration || a.Kind(location) == ast.KindEnumDeclaration) &&
 			lastLocation != 0 && b.nameOfDeclaration(location) == lastLocation {
@@ -72,11 +103,11 @@ loop:
 		// Locals of a source file are not in scope (because they get merged into the global symbol table)
 		if locals != 0 && !r.isGlobalSourceFile(location) {
 			result = r.lookup(locals, name, meaning)
-			if result != 0 {
+			if result.Sym != 0 {
 				useResult := true
 				if b.isFunctionLikeKind(a.Kind(location)) && lastLocation != 0 && lastLocation != r.bodyOf(location) {
 					// symbol lookup restrictions for function-like declarations (see the original for the full rationale)
-					resultFlags := b.sa.Symbols[result].Flags
+					resultFlags := r.refFlags(result)
 					if meaning&resultFlags&ast.SymbolFlagsType != 0 {
 						useResult = resultFlags&ast.SymbolFlagsTypeParameter != 0 &&
 							(a.Flags(lastLocation)&ast.NodeFlagsSynthesized != 0 ||
@@ -94,7 +125,7 @@ loop:
 							// parameters are visible only inside function body, parameter list and return type
 							useResult = a.Kind(lastLocation) == ast.KindParameter ||
 								a.Flags(lastLocation)&ast.NodeFlagsSynthesized != 0 ||
-								lastLocation == r.typeOf(location) && r.findAncestorParameter(b.sa.Symbols[result].ValueDeclaration)
+								lastLocation == r.typeOf(location) && r.findAncestorParameterRef(r.refValueDecl(result))
 						}
 					}
 				} else if a.Kind(location) == ast.KindConditionalType {
@@ -105,7 +136,7 @@ loop:
 				if useResult {
 					break loop
 				}
-				result = 0
+				result = SymbolRef{}
 			}
 		}
 		switch a.Kind(location) {
@@ -124,13 +155,12 @@ loop:
 				(a.Kind(location) == ast.KindModuleDeclaration && a.Flags(location)&ast.NodeFlagsAmbient != 0 && !b.isGlobalScopeAugmentation(location)) {
 				// It's an external module. First see if the module has an export default and if the local
 				// name of that export default matches.
-				result = b.sa.Table(moduleExports)[b.nameDefault]
-				if result != 0 {
-					localSymbol := r.localSymbolForExportDefault(result)
-					if localSymbol != 0 && b.sa.Symbols[result].Flags&meaning != 0 && b.sa.Symbols[localSymbol].Name == name {
+				if defaultSym := b.sa.Table(moduleExports)[b.nameDefault]; defaultSym != 0 {
+					localSymbol := r.localSymbolForExportDefault(defaultSym)
+					if localSymbol != 0 && b.sa.Symbols[defaultSym].Flags&meaning != 0 && b.sa.Symbols[localSymbol].Name == name {
+						result = r.localRef(defaultSym)
 						break loop
 					}
-					result = 0
 				}
 				// If the name we find is purely an export specifier, it is not actually considered in scope.
 				moduleExport := b.sa.Table(moduleExports)[name]
@@ -140,9 +170,9 @@ loop:
 				}
 			}
 			if name != b.nameDefault {
-				if result = r.lookup(moduleExports, name, meaning&ast.SymbolFlagsModuleMember); result != 0 {
-					if a.Kind(location) == ast.KindSourceFile && b.opts.IsCommonJSModule && b.sa.Symbols[result].Flags&ast.SymbolFlagsType == 0 {
-						result = 0
+				if result = r.lookup(moduleExports, name, meaning&ast.SymbolFlagsModuleMember); result.Sym != 0 {
+					if a.Kind(location) == ast.KindSourceFile && b.opts.IsCommonJSModule && r.refFlags(result)&ast.SymbolFlagsType == 0 {
+						result = SymbolRef{}
 					} else {
 						break loop
 					}
@@ -155,7 +185,7 @@ loop:
 			}
 			// isolatedModules cross-file diagnostic elided (return value unaffected).
 			result = r.lookup(b.sa.Symbols[enumSymbol].Exports, name, meaning&ast.SymbolFlagsEnumMember)
-			if result != 0 {
+			if result.Sym != 0 {
 				break loop
 			}
 		case ast.KindPropertyDeclaration:
@@ -164,22 +194,22 @@ loop:
 			// nameNotFoundMessage it never affects the result.
 		case ast.KindClassDeclaration, ast.KindClassExpression, ast.KindInterfaceDeclaration:
 			result = r.lookup(b.sa.Symbols[b.symbolOf(location)].Members, name, meaning&ast.SymbolFlagsType)
-			if result != 0 {
-				if !r.isTypeParameterSymbolDeclaredInContainer(result, location) {
+			if result.Sym != 0 {
+				if !r.isTypeParameterSymbolDeclaredInContainerRef(result, location) {
 					// ignore type parameters not declared in this container
-					result = 0
+					result = SymbolRef{}
 					break
 				}
 				if lastLocation != 0 && b.isStatic(lastLocation) {
 					// Static members cannot reference class type parameters (error elided).
-					return 0
+					return SymbolRef{}
 				}
 				break loop
 			}
 			if a.Kind(location) == ast.KindClassExpression && meaning&ast.SymbolFlagsClass != 0 {
 				className := a.AsClassExpression(location).Name
 				if className != 0 && name == a.AsIdentifier(className).Text {
-					result = b.symbolOf(location)
+					result = r.localRef(b.symbolOf(location))
 					break loop
 				}
 			}
@@ -189,35 +219,35 @@ loop:
 				a.AsHeritageClause(a.Parent(location)).Token == ast.KindExtendsKeyword {
 				container := a.Parent(a.Parent(location))
 				if k := a.Kind(container); k == ast.KindClassDeclaration || k == ast.KindClassExpression {
-					if r.lookup(b.sa.Symbols[b.symbolOf(container)].Members, name, meaning&ast.SymbolFlagsType) != 0 {
+					if r.lookup(b.sa.Symbols[b.symbolOf(container)].Members, name, meaning&ast.SymbolFlagsType).Sym != 0 {
 						// Base class expressions cannot reference class type parameters (error elided).
-						return 0
+						return SymbolRef{}
 					}
 				}
 			}
 		case ast.KindComputedPropertyName:
 			grandparent := a.Parent(a.Parent(location))
 			if k := a.Kind(grandparent); k == ast.KindClassDeclaration || k == ast.KindClassExpression || k == ast.KindInterfaceDeclaration {
-				if r.lookup(b.sa.Symbols[b.symbolOf(grandparent)].Members, name, meaning&ast.SymbolFlagsType) != 0 {
+				if r.lookup(b.sa.Symbols[b.symbolOf(grandparent)].Members, name, meaning&ast.SymbolFlagsType).Sym != 0 {
 					// A computed property name cannot reference a type parameter
 					// from its containing type (error elided).
-					return 0
+					return SymbolRef{}
 				}
 			}
 		case ast.KindMethodDeclaration, ast.KindConstructor, ast.KindGetAccessor, ast.KindSetAccessor, ast.KindFunctionDeclaration:
 			if meaning&ast.SymbolFlagsVariable != 0 && name == r.nameArguments {
-				result = r.ArgumentsSymbol
+				result = ArgumentsRef
 				break loop
 			}
 		case ast.KindFunctionExpression:
 			if meaning&ast.SymbolFlagsVariable != 0 && name == r.nameArguments {
-				result = r.ArgumentsSymbol
+				result = ArgumentsRef
 				break loop
 			}
 			if meaning&ast.SymbolFlagsFunction != 0 {
 				functionName := a.AsFunctionExpression(location).Name
 				if functionName != 0 && name == a.AsIdentifier(functionName).Text {
-					result = b.symbolOf(location)
+					result = r.localRef(b.symbolOf(location))
 					break loop
 				}
 			}
@@ -235,7 +265,7 @@ loop:
 				typeParameter := a.AsInferTypeNode(location).TypeParameter
 				parameterName := a.AsTypeParameterDeclaration(typeParameter).Name
 				if parameterName != 0 && name == a.AsIdentifier(parameterName).Text {
-					result = b.symbolOf(typeParameter)
+					result = r.localRef(b.symbolOf(typeParameter))
 					break loop
 				}
 			}
@@ -252,19 +282,71 @@ loop:
 		lastLocation = location
 		location = a.Parent(location)
 	}
-	// Globals lookup and the JS require fallback are out of scope.
+	if result.Sym == 0 && r.ps != nil {
+		result = r.lookupGlobals(name, meaning|ast.SymbolFlagsGlobalLookup)
+	}
+	// The JS require fallback is out of scope.
 	return result
 }
 
-func (r *NameResolver) lookup(symbols TableIndex, name StrIndex, meaning ast.SymbolFlags) SymbolIndex {
-	// Default (*binder.NameResolver).lookup: no aliases or merged symbols.
-	if meaning != 0 {
-		symbol := r.b.sa.Table(symbols)[name]
-		if symbol != 0 && r.b.sa.Symbols[symbol].Flags&meaning != 0 {
-			return symbol
-		}
+func (r *NameResolver) localRef(s SymbolIndex) SymbolRef {
+	if s == 0 {
+		return SymbolRef{}
+	}
+	return SymbolRef{r.aid, s}
+}
+
+// redirect applies the checker's merged-symbol mapping (getMergedSymbol).
+func (r *NameResolver) redirect(ref SymbolRef) SymbolRef {
+	if r.ps == nil {
+		return ref
+	}
+	return r.ps.getMerged(ref)
+}
+
+func (r *NameResolver) refFlags(ref SymbolRef) ast.SymbolFlags {
+	if ref == ArgumentsRef {
+		return ast.SymbolFlagsProperty
+	}
+	if ref.Arena == r.aid {
+		return r.b.sa.Symbols[ref.Sym].Flags
+	}
+	return r.ps.FlagsOf(ref)
+}
+
+// refValueDecl returns a result's value declaration; only used by paths that
+// are per-file in practice (parameter scoping), so a foreign ref yields nil.
+func (r *NameResolver) refValueDecl(ref SymbolRef) NodeIndex {
+	if ref.Arena == r.aid {
+		return r.b.sa.Symbols[ref.Sym].ValueDeclaration
 	}
 	return 0
+}
+
+// lookup ports checker.getSymbol over a per-file table: merged redirect plus
+// the flags check. The alias-target fallback is out of scope (see header).
+func (r *NameResolver) lookup(symbols TableIndex, name StrIndex, meaning ast.SymbolFlags) SymbolRef {
+	if meaning != 0 {
+		if symbol := r.b.sa.Table(symbols)[name]; symbol != 0 {
+			ref := r.redirect(SymbolRef{r.aid, symbol})
+			if r.refFlags(ref)&meaning != 0 {
+				return ref
+			}
+		}
+	}
+	return SymbolRef{}
+}
+
+func (r *NameResolver) lookupGlobals(name StrIndex, meaning ast.SymbolFlags) SymbolRef {
+	if meaning == 0 {
+		return SymbolRef{}
+	}
+	gname := r.ps.GStr(r.aid, name)
+	ref := r.ps.getMerged(r.ps.table(r.ps.Globals)[gname])
+	if ref.Sym != 0 && r.ps.FlagsOf(ref)&meaning != 0 {
+		return ref
+	}
+	return SymbolRef{}
 }
 
 func (r *NameResolver) isGlobalSourceFile(location NodeIndex) bool {
@@ -331,7 +413,7 @@ func (r *NameResolver) typeOf(node NodeIndex) NodeIndex {
 	return 0
 }
 
-func (r *NameResolver) findAncestorParameter(node NodeIndex) bool {
+func (r *NameResolver) findAncestorParameterRef(node NodeIndex) bool {
 	for n := node; n != 0; n = r.b.a.Parent(n) {
 		if r.b.a.Kind(n) == ast.KindParameter {
 			return true
@@ -374,11 +456,19 @@ func (r *NameResolver) localSymbolForExportDefault(symbol SymbolIndex) SymbolInd
 	return 0
 }
 
-func (r *NameResolver) isTypeParameterSymbolDeclaredInContainer(symbol SymbolIndex, container NodeIndex) bool {
-	sa := r.b.sa
-	for li := sa.Symbols[symbol].FirstDecl; li != 0; li = sa.DeclLinks[li].Next {
-		decl := sa.DeclLinks[li].Node
-		if r.b.a.Kind(decl) == ast.KindTypeParameter && r.b.a.Parent(decl) == container {
+func (r *NameResolver) isTypeParameterSymbolDeclaredInContainerRef(ref SymbolRef, container NodeIndex) bool {
+	if ref.Arena == r.aid {
+		sa := r.b.sa
+		for li := sa.Symbols[ref.Sym].FirstDecl; li != 0; li = sa.DeclLinks[li].Next {
+			decl := sa.DeclLinks[li].Node
+			if r.b.a.Kind(decl) == ast.KindTypeParameter && r.b.a.Parent(decl) == container {
+				return true
+			}
+		}
+		return false
+	}
+	for _, d := range r.ps.DeclsOf(ref) {
+		if d.Arena == r.aid && r.b.a.Kind(d.Node) == ast.KindTypeParameter && r.b.a.Parent(d.Node) == container {
 			return true
 		}
 	}
@@ -387,14 +477,14 @@ func (r *NameResolver) isTypeParameterSymbolDeclaredInContainer(symbol SymbolInd
 
 // useOuterVariableScopeInParameter ports the ES2015+ parameter scope-change
 // rule.
-func (r *NameResolver) useOuterVariableScopeInParameter(result SymbolIndex, location NodeIndex, lastLocation NodeIndex) bool {
+func (r *NameResolver) useOuterVariableScopeInParameter(result SymbolRef, location NodeIndex, lastLocation NodeIndex) bool {
 	b := r.b
 	a := b.a
 	if a.Kind(lastLocation) != ast.KindParameter {
 		return false
 	}
 	body := r.bodyOf(location)
-	valueDeclaration := b.sa.Symbols[result].ValueDeclaration
+	valueDeclaration := r.refValueDecl(result)
 	if body != 0 && valueDeclaration != 0 && a.Loc(valueDeclaration).Pos() >= a.Loc(body).Pos() && a.Loc(valueDeclaration).End() <= a.Loc(body).End() {
 		// The scope-change cache is a checker-side memoization; recompute.
 		declarationRequiresScopeChange := false
