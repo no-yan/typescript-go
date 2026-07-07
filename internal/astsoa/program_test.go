@@ -303,3 +303,95 @@ func compareProgramResolved(report func(string, ...any), ps *ProgramSymbols, p *
 		report("%s: declarations %v, want %v", what, gotDecls, wantDecls)
 	}
 }
+
+// TestProgramGlobalsLockstepWithLibs stresses the merge machinery with the
+// real bundled libs: global interfaces like Array span several lib files
+// (and a user augmentation in a script file), so resolving them exercises
+// deep cross-file merging. Only user-file identifiers are compared; the lib
+// files still participate fully in globals construction on both sides.
+func TestProgramGlobalsLockstepWithLibs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short mode")
+	}
+	pc := programCase{
+		name: "with-libs",
+		files: map[string]string{
+			"user.ts": `const arr: Array<number> = [1, 2];
+const p: Promise<string> = Promise.resolve("x");
+Math.max(...arr);
+const m: Map<string, number> = new Map();
+parseInt("42", 10);
+JSON.stringify({ arr });
+const re: RegExp = /x/;
+const sym: symbol = Symbol();
+interface Array<T> { userExtra?: T }
+const useExtra = arr.userExtra;
+let d: Date = new Date(0);
+const wm = new WeakMap<object, string>();
+`,
+		},
+		config: `"target": "es2020"`,
+	}
+
+	p, c, done := buildOracle(t, pc)
+	defer done()
+	ps, idxMaps := buildArenaProgram(t, p)
+
+	resolved, nils, merged, aliasSkips := 0, 0, 0, 0
+	mismatches := 0
+	report := func(format string, args ...any) {
+		mismatches++
+		if mismatches <= 20 {
+			t.Errorf(format, args...)
+		}
+	}
+
+	for fi, f := range p.GetSourceFiles() {
+		if f.FileName() != "/user.ts" {
+			continue // lib files participate via globals; identifiers compared on user files
+		}
+		aid := ArenaId(fi + 1)
+		bf := ps.Files[aid]
+		r := NewProgramNameResolver(ps, aid, p.Options())
+		for n, i := range idxMaps[aid] {
+			if n.Kind != ast.KindIdentifier {
+				continue
+			}
+			name := n.Text()
+			nameIdx, interned := bf.Arena.Lookup(name)
+			if !interned {
+				t.Fatalf("identifier text %q not interned", name)
+			}
+			for _, m := range []struct {
+				name    string
+				meaning ast.SymbolFlags
+			}{{"value", ast.SymbolFlagsValue}, {"type", ast.SymbolFlagsType}, {"namespace", ast.SymbolFlagsNamespace}} {
+				want := c.ResolveName(name, n, m.meaning, false)
+				got := r.ResolveRef(i, nameIdx, m.meaning)
+				what := fmt.Sprintf("%s: %q (%s) at %v", f.FileName(), name, m.name, n.Loc)
+				if want == nil || got.Sym == 0 {
+					if (want == nil) != (got.Sym == 0) {
+						if want != nil && want.Flags&ast.SymbolFlagsAlias != 0 && m.meaning&ast.SymbolFlagsAlias == 0 {
+							aliasSkips++
+							continue
+						}
+						report("%s: oracle %v, port %v", what, want != nil, got.Sym != 0)
+					} else {
+						nils++
+					}
+					continue
+				}
+				resolved++
+				if isMergedAcrossFiles(want) {
+					merged++
+				}
+				compareProgramResolved(report, ps, p, idxMaps, what, want, got)
+			}
+		}
+	}
+	if mismatches > 20 {
+		t.Errorf("... and %d more mismatches", mismatches-20)
+	}
+	t.Logf("with-libs: %d lib+user files, %d resolved (%d cross-file-merged), %d both-nil, %d alias-skips",
+		len(p.GetSourceFiles()), resolved, merged, nils, aliasSkips)
+}
