@@ -98,12 +98,30 @@ func (a *Arena) ListModifierFlags(li ListIndex) ast.ModifierFlags {
 	return a.Lists[li].ModifierFlags
 }
 
+// Intern returns the index of s in the arena's string table, adding it if
+// needed. Identifier and literal texts are interned during conversion, so
+// binder-synthesized names can be compared by index.
+func (a *Arena) Intern(s string) StrIndex {
+	if i, ok := a.strs[s]; ok {
+		return i
+	}
+	i := StrIndex(len(a.Strings))
+	a.Strings = append(a.Strings, s)
+	a.strs[s] = i
+	return i
+}
+
+// Lookup returns the index of s if it is already interned, without adding it.
+func (a *Arena) Lookup(s string) (StrIndex, bool) {
+	i, ok := a.strs[s]
+	return i, ok
+}
+
 // ── Conversion from the existing AST ──────────────────────────────────────
 
 type builder struct {
 	a       *Arena
 	idx     map[*ast.Node]NodeIndex
-	strs    map[string]StrIndex
 	visitor ast.Visitor // reused closure for index assignment
 }
 
@@ -117,7 +135,7 @@ func FromSourceFile(f *ast.SourceFile) *Arena {
 	a.Lists = append(a.Lists, List{})
 	a.Strings = append(a.Strings, "")
 
-	b := &builder{a: a, idx: make(map[*ast.Node]NodeIndex), strs: map[string]StrIndex{"": 0}}
+	b := &builder{a: a, idx: make(map[*ast.Node]NodeIndex)}
 	root := f.AsNode()
 	b.assign(root)
 	b.fill(root)
@@ -188,11 +206,5 @@ func (b *builder) rawNodes(nodes []*ast.Node) ListIndex {
 }
 
 func (b *builder) str(s string) StrIndex {
-	if i, ok := b.strs[s]; ok {
-		return i
-	}
-	i := StrIndex(len(b.a.Strings))
-	b.a.Strings = append(b.a.Strings, s)
-	b.strs[s] = i
-	return i
+	return b.a.Intern(s)
 }

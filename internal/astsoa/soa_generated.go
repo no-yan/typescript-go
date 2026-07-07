@@ -6,12 +6,15 @@ import (
 	"github.com/microsoft/typescript-go/internal/ast"
 )
 
-// Arena holds one file's AST as pointer-free arrays.
+// Arena holds one file's AST as pointer-free arrays. strs is the intern
+// table for Strings (string-keyed, so it is the one scannable part; see
+// design doc §2.4).
 type Arena struct {
 	Headers  []NodeHeader
 	Lists    []List
 	Children []NodeIndex
 	Strings  []string
+	strs     map[string]StrIndex
 
 	pArrayLiteralExpression        []ArrayLiteralExpressionSoa
 	pArrayTypeNode                 []ArrayTypeNodeSoa
@@ -193,7 +196,7 @@ type Arena struct {
 	pYieldExpression               []YieldExpressionSoa
 }
 
-func newArena() *Arena { return &Arena{} }
+func newArena() *Arena { return &Arena{strs: map[string]StrIndex{"": 0}} }
 
 type ArrayLiteralExpressionSoa struct {
 	Elements  ListIndex

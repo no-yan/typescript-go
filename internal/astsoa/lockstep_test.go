@@ -230,4 +230,7 @@ func TestPayloadsArePointerFree(t *testing.T) {
 	// The header must be pointer-free too.
 	check(t, reflect.TypeOf(NodeHeader{}), "NodeHeader")
 	check(t, reflect.TypeOf(List{}), "List")
+	// Symbol arena records (design doc §7) must stay pointer-free as well.
+	check(t, reflect.TypeOf(SymbolData{}), "SymbolData")
+	check(t, reflect.TypeOf(declLink{}), "declLink")
 }

@@ -94,12 +94,12 @@ import (
 
 `)
 	// Arena struct
-	b.WriteString("// Arena holds one file's AST as pointer-free arrays.\ntype Arena struct {\n")
-	b.WriteString("\tHeaders  []NodeHeader\n\tLists    []List\n\tChildren []NodeIndex\n\tStrings  []string\n\n")
+	b.WriteString("// Arena holds one file's AST as pointer-free arrays. strs is the intern\n// table for Strings (string-keyed, so it is the one scannable part; see\n// design doc §2.4).\ntype Arena struct {\n")
+	b.WriteString("\tHeaders  []NodeHeader\n\tLists    []List\n\tChildren []NodeIndex\n\tStrings  []string\n\tstrs     map[string]StrIndex\n\n")
 	for _, ed := range defs {
 		fmt.Fprintf(&b, "\t%s []%s\n", sliceName(ed.def.Name), soaTypeName(ed.def.Name))
 	}
-	b.WriteString("}\n\nfunc newArena() *Arena { return &Arena{} }\n\n")
+	b.WriteString("}\n\nfunc newArena() *Arena { return &Arena{strs: map[string]StrIndex{\"\": 0}} }\n\n")
 
 	// Payload structs
 	for _, ed := range defs {

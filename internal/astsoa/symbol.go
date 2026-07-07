@@ -4,32 +4,115 @@ import (
 	"github.com/microsoft/typescript-go/internal/ast"
 )
 
-// Symbol is the arena binder's symbol model. It mirrors ast.Symbol but
-// refers to declarations by NodeIndex. Symbols are the pointer-side world by
-// design (design doc §2.6); flattening them is out of scope for this stage.
-type Symbol struct {
-	Flags            ast.SymbolFlags
-	Name             string
-	Declarations     []NodeIndex
-	ValueDeclaration NodeIndex
-	Parent           *Symbol
-	Exports          map[string]*Symbol
-	Members          map[string]*Symbol
-	ExportSymbol     *Symbol
+// SymbolIndex identifies a symbol within a SymbolArena. 0 is the nil symbol.
+type SymbolIndex uint32
+
+// TableIndex identifies a symbol table within a SymbolArena. 0 is the nil
+// table.
+type TableIndex uint32
+
+// SymbolData is the per-symbol record (design doc §7). It contains no
+// pointers: names are interned strings, declaration lists are index-linked
+// chains in the DeclLinks slab, and tables are indices into Tables.
+type SymbolData struct {
+	Flags               ast.SymbolFlags
+	Name                StrIndex
+	FirstDecl, LastDecl uint32 // chain in DeclLinks; 0 = empty
+	ValueDeclaration    NodeIndex
+	Parent              SymbolIndex
+	Exports             TableIndex
+	Members             TableIndex
+	ExportSymbol        SymbolIndex
 }
 
-func (s *Symbol) exports() map[string]*Symbol {
-	if s.Exports == nil {
-		s.Exports = make(map[string]*Symbol)
-	}
-	return s.Exports
+// declLink is one element of a symbol's declaration chain. Next=0 ends the
+// chain; entry 0 of the slab is a sentinel.
+type declLink struct {
+	Node NodeIndex
+	Next uint32
 }
 
-func (s *Symbol) members() map[string]*Symbol {
-	if s.Members == nil {
-		s.Members = make(map[string]*Symbol)
+// SymbolArena holds the binder's output for one file. Symbols, DeclLinks and
+// the node side tables are pointer-free; Tables' buckets are noscan because
+// both key and value are integers (only the map headers — one pointer per
+// table — remain scannable).
+type SymbolArena struct {
+	Symbols   []SymbolData
+	DeclLinks []declLink
+	Tables    []map[StrIndex]SymbolIndex
+
+	// Side tables (design doc §2.6): what the AoS binder writes into nodes.
+	NodeSymbols      []SymbolIndex            // DeclarationData().Symbol, dense by NodeIndex
+	NodeLocalSymbols []SymbolIndex            // ExportableData().LocalSymbol, dense by NodeIndex
+	Locals           map[NodeIndex]TableIndex // LocalsContainerData().Locals (int→int: noscan)
+}
+
+func newSymbolArena(nodeCount int) *SymbolArena {
+	return &SymbolArena{
+		Symbols:          make([]SymbolData, 1), // 0 = nil symbol
+		DeclLinks:        make([]declLink, 1),   // 0 = sentinel
+		Tables:           make([]map[StrIndex]SymbolIndex, 1),
+		NodeSymbols:      make([]SymbolIndex, nodeCount),
+		NodeLocalSymbols: make([]SymbolIndex, nodeCount),
+		Locals:           make(map[NodeIndex]TableIndex),
 	}
-	return s.Members
+}
+
+// ── views (for tests and future consumers) ─────────────────────────────────
+
+func (sa *SymbolArena) SymbolFlags(s SymbolIndex) ast.SymbolFlags { return sa.Symbols[s].Flags }
+
+// SymbolName resolves a symbol's interned name.
+func (sa *SymbolArena) SymbolName(a *Arena, s SymbolIndex) string {
+	return a.String(sa.Symbols[s].Name)
+}
+
+// Declarations materializes a symbol's declaration chain in insertion order.
+func (sa *SymbolArena) Declarations(s SymbolIndex) []NodeIndex {
+	var out []NodeIndex
+	for li := sa.Symbols[s].FirstDecl; li != 0; li = sa.DeclLinks[li].Next {
+		out = append(out, sa.DeclLinks[li].Node)
+	}
+	return out
+}
+
+// Table returns a table's map (nil for the nil table).
+func (sa *SymbolArena) Table(t TableIndex) map[StrIndex]SymbolIndex {
+	if t == 0 {
+		return nil
+	}
+	return sa.Tables[t]
+}
+
+// LocalsOf returns a container's locals table index (0 if none was created).
+func (sa *SymbolArena) LocalsOf(container NodeIndex) TableIndex { return sa.Locals[container] }
+
+func (sa *SymbolArena) newTable() TableIndex {
+	t := TableIndex(len(sa.Tables))
+	sa.Tables = append(sa.Tables, make(map[StrIndex]SymbolIndex))
+	return t
+}
+
+// containsDecl walks the (short) declaration chain.
+func (sa *SymbolArena) containsDecl(s SymbolIndex, node NodeIndex) bool {
+	for li := sa.Symbols[s].FirstDecl; li != 0; li = sa.DeclLinks[li].Next {
+		if sa.DeclLinks[li].Node == node {
+			return true
+		}
+	}
+	return false
+}
+
+func (sa *SymbolArena) appendDecl(s SymbolIndex, node NodeIndex) {
+	li := uint32(len(sa.DeclLinks))
+	sa.DeclLinks = append(sa.DeclLinks, declLink{Node: node})
+	sd := &sa.Symbols[s]
+	if sd.LastDecl == 0 {
+		sd.FirstDecl = li
+	} else {
+		sa.DeclLinks[sd.LastDecl].Next = li
+	}
+	sd.LastDecl = li
 }
 
 // BindOptions carries the SourceFile-level facts the binder needs that are
@@ -42,60 +125,83 @@ type BindOptions struct {
 	IsDeclarationFile bool
 }
 
-// Binder is the arena port of the declaration layer of internal/binder.
+// Binder is the arena port of the declaration layer of internal/binder. It
+// is transient scaffolding: the durable result is the SymbolArena.
 // Out of scope (TODO for later stages): control-flow graph construction,
 // strict-mode checks, bind diagnostics, JS assignment declarations
 // (module.exports/expando/this-property), JSDoc @typedef binding, and
 // classifiableNames/PatternAmbientModules bookkeeping.
 type Binder struct {
 	a    *Arena
+	sa   *SymbolArena
 	root NodeIndex
 	opts BindOptions
 
 	container           NodeIndex
 	blockScopeContainer NodeIndex
 
-	// Side tables (design doc §2.6): what the AoS binder writes into nodes.
-	symbols      map[NodeIndex]*Symbol            // DeclarationData().Symbol
-	localSymbols map[NodeIndex]*Symbol            // ExportableData().LocalSymbol
-	locals       map[NodeIndex]map[string]*Symbol // LocalsContainerData().Locals
+	notConstEnumOnlyModules map[SymbolIndex]bool
 
-	notConstEnumOnlyModules map[*Symbol]bool
+	// Interned names used by the binder itself.
+	nameMissing      StrIndex
+	nameDefault      StrIndex
+	nameExportEquals StrIndex
+	nameExportStar   StrIndex
+	nameGlobal       StrIndex
+	namePrototype    StrIndex
 }
 
-// BindArena binds a converted SourceFile arena and returns the binder with
-// its symbol side tables populated.
-func BindArena(a *Arena, opts BindOptions) *Binder {
+// BindArena binds a converted SourceFile arena and returns the populated
+// SymbolArena.
+func BindArena(a *Arena, opts BindOptions) *SymbolArena {
 	b := &Binder{
 		a:                       a,
+		sa:                      newSymbolArena(len(a.Headers)),
 		root:                    1,
 		opts:                    opts,
-		symbols:                 make(map[NodeIndex]*Symbol),
-		localSymbols:            make(map[NodeIndex]*Symbol),
-		locals:                  make(map[NodeIndex]map[string]*Symbol),
-		notConstEnumOnlyModules: make(map[*Symbol]bool),
+		notConstEnumOnlyModules: make(map[SymbolIndex]bool),
+		nameMissing:             a.Intern(ast.InternalSymbolNameMissing),
+		nameDefault:             a.Intern(ast.InternalSymbolNameDefault),
+		nameExportEquals:        a.Intern(ast.InternalSymbolNameExportEquals),
+		nameExportStar:          a.Intern(ast.InternalSymbolNameExportStar),
+		nameGlobal:              a.Intern(ast.InternalSymbolNameGlobal),
+		namePrototype:           a.Intern("prototype"),
 	}
 	b.bind(b.root)
-	return b
+	return b.sa
 }
 
-// Symbols returns the node→symbol side table.
-func (b *Binder) Symbols() map[NodeIndex]*Symbol { return b.symbols }
-
-// Locals returns a container's locals table (nil if none was created).
-func (b *Binder) Locals(container NodeIndex) map[string]*Symbol { return b.locals[container] }
-
-func (b *Binder) newSymbol(flags ast.SymbolFlags, name string) *Symbol {
-	return &Symbol{Flags: flags, Name: name}
+func (b *Binder) newSymbol(flags ast.SymbolFlags, name StrIndex) SymbolIndex {
+	i := SymbolIndex(len(b.sa.Symbols))
+	b.sa.Symbols = append(b.sa.Symbols, SymbolData{Flags: flags, Name: name})
+	return i
 }
 
-func (b *Binder) getLocals(container NodeIndex) map[string]*Symbol {
-	t := b.locals[container]
-	if t == nil {
-		t = make(map[string]*Symbol)
-		b.locals[container] = t
+func (b *Binder) getLocals(container NodeIndex) TableIndex {
+	t := b.sa.Locals[container]
+	if t == 0 {
+		t = b.sa.newTable()
+		b.sa.Locals[container] = t
 	}
 	return t
 }
 
-func (b *Binder) symbolOf(i NodeIndex) *Symbol { return b.symbols[i] }
+// exportsOf returns (creating if needed) a symbol's exports table.
+func (b *Binder) exportsOf(s SymbolIndex) TableIndex {
+	sd := &b.sa.Symbols[s]
+	if sd.Exports == 0 {
+		sd.Exports = b.sa.newTable()
+	}
+	return sd.Exports
+}
+
+// membersOf returns (creating if needed) a symbol's members table.
+func (b *Binder) membersOf(s SymbolIndex) TableIndex {
+	sd := &b.sa.Symbols[s]
+	if sd.Members == 0 {
+		sd.Members = b.sa.newTable()
+	}
+	return sd.Members
+}
+
+func (b *Binder) symbolOf(i NodeIndex) SymbolIndex { return b.sa.NodeSymbols[i] }

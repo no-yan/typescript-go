@@ -113,24 +113,24 @@ func TestBinderLockstep(t *testing.T) {
 			a := FromSourceFile(f)
 			idx := buildIndexMap(a, f.AsNode())
 			binder.BindSourceFile(f)
-			ab := BindArena(a, bindOptionsFor(c.name, f))
+			sa := BindArena(a, bindOptionsFor(c.name, f))
 
-			st := &symbolTableComparer{t: t, a: a, ab: ab, idx: idx, seen: map[*ast.Symbol]bool{}}
+			st := &symbolTableComparer{t: t, a: a, sa: sa, idx: idx, seen: map[*ast.Symbol]bool{}}
 
 			// File locals.
-			st.compareTables("file locals", f.Locals, ab.Locals(1))
+			st.compareTables("file locals", f.Locals, sa.LocalsOf(1))
 			// File symbol exports (external modules).
 			if f.Symbol != nil {
-				st.compareSymbolPair("file symbol", f.Symbol, ab.symbols[1])
+				st.compareSymbolPair("file symbol", f.Symbol, sa.NodeSymbols[1])
 			}
 			// Module containers and standalone blocks.
 			for n, i := range idx {
 				switch {
 				case ast.IsModuleDeclaration(n):
-					st.compareTables(fmt.Sprintf("module locals %v", n.Loc), n.Locals(), ab.Locals(i))
-					st.compareSymbolPair(fmt.Sprintf("module symbol %v", n.Loc), n.Symbol(), ab.symbols[i])
+					st.compareTables(fmt.Sprintf("module locals %v", n.Loc), n.Locals(), sa.LocalsOf(i))
+					st.compareSymbolPair(fmt.Sprintf("module symbol %v", n.Loc), n.Symbol(), sa.NodeSymbols[i])
 				case n.Kind == ast.KindBlock && !ast.IsFunctionLike(n.Parent):
-					st.compareTables(fmt.Sprintf("block locals %v", n.Loc), n.Locals(), ab.Locals(i))
+					st.compareTables(fmt.Sprintf("block locals %v", n.Loc), n.Locals(), sa.LocalsOf(i))
 				}
 			}
 
@@ -146,7 +146,7 @@ func TestBinderLockstep(t *testing.T) {
 type symbolTableComparer struct {
 	t           *testing.T
 	a           *Arena
-	ab          *Binder
+	sa          *SymbolArena
 	idx         map[*ast.Node]NodeIndex
 	seen        map[*ast.Symbol]bool
 	tables      int
@@ -174,59 +174,69 @@ func (st *symbolTableComparer) coveredByPort(sym *ast.Symbol) bool {
 	return true
 }
 
-func (st *symbolTableComparer) compareTables(what string, oracle ast.SymbolTable, ours map[string]*Symbol) {
-	if oracle == nil && ours == nil {
+func (st *symbolTableComparer) compareTables(what string, oracle ast.SymbolTable, ours TableIndex) {
+	table := st.sa.Table(ours)
+	if oracle == nil && table == nil {
 		return
 	}
 	st.tables++
+	matched := 0
 	for name, sym := range oracle {
+		nameIdx, interned := st.a.Lookup(name)
+		var got SymbolIndex
+		if interned {
+			got = table[nameIdx]
+		}
 		if !st.coveredByPort(sym) {
 			st.skipped++
 			st.skippedKeys = append(st.skippedKeys, name)
-			if _, ok := ours[name]; ok {
+			if got != 0 {
 				st.errorf("%s[%q]: present in port but oracle symbol is outside the ported subset", what, name)
 			}
 			continue
 		}
-		got, ok := ours[name]
-		if !ok {
+		if got == 0 {
 			st.errorf("%s[%q]: missing in port (oracle flags %v)", what, name, sym.Flags)
 			continue
 		}
+		matched++
 		st.compareSymbol(fmt.Sprintf("%s[%q]", what, name), sym, got)
 	}
-	for name := range ours {
-		if _, ok := oracle[name]; !ok {
-			st.errorf("%s[%q]: extra symbol in port", what, name)
+	// Extra-key check: every port entry must correspond to an oracle entry.
+	for nameIdx := range table {
+		if _, ok := oracle[st.a.String(nameIdx)]; !ok {
+			st.errorf("%s[%q]: extra symbol in port", what, st.a.String(nameIdx))
 		}
 	}
+	_ = matched
 }
 
-func (st *symbolTableComparer) compareSymbolPair(what string, oracle *ast.Symbol, got *Symbol) {
-	if (oracle == nil) != (got == nil) {
-		st.errorf("%s: nil-ness mismatch (oracle %v, port %v)", what, oracle != nil, got != nil)
+func (st *symbolTableComparer) compareSymbolPair(what string, oracle *ast.Symbol, got SymbolIndex) {
+	if (oracle == nil) != (got == 0) {
+		st.errorf("%s: nil-ness mismatch (oracle %v, port %v)", what, oracle != nil, got != 0)
 		return
 	}
 	if oracle == nil {
 		return
 	}
 	st.compareSymbol(what, oracle, got)
-	st.compareTables(what+".exports", oracle.Exports, got.Exports)
+	st.compareTables(what+".exports", oracle.Exports, st.sa.Symbols[got].Exports)
 }
 
-func (st *symbolTableComparer) compareSymbol(what string, oracle *ast.Symbol, got *Symbol) {
+func (st *symbolTableComparer) compareSymbol(what string, oracle *ast.Symbol, got SymbolIndex) {
 	st.symbols++
-	if oracle.Flags != got.Flags {
-		st.errorf("%s: flags %v, want %v", what, got.Flags, oracle.Flags)
+	sd := st.sa.Symbols[got]
+	if oracle.Flags != sd.Flags {
+		st.errorf("%s: flags %v, want %v", what, sd.Flags, oracle.Flags)
 	}
-	if oracle.Name != got.Name {
-		st.errorf("%s: name %q, want %q", what, got.Name, oracle.Name)
+	if oracle.Name != st.a.String(sd.Name) {
+		st.errorf("%s: name %q, want %q", what, st.a.String(sd.Name), oracle.Name)
 	}
 	wantDecls := make([]NodeIndex, 0, len(oracle.Declarations))
 	for _, d := range oracle.Declarations {
 		wantDecls = append(wantDecls, st.idx[d])
 	}
-	gotDecls := slices.Clone(got.Declarations)
+	gotDecls := st.sa.Declarations(got)
 	slices.Sort(wantDecls)
 	slices.Sort(gotDecls)
 	if !slices.Equal(wantDecls, gotDecls) {
@@ -236,13 +246,13 @@ func (st *symbolTableComparer) compareSymbol(what string, oracle *ast.Symbol, go
 	if oracle.ValueDeclaration != nil {
 		wantValueDecl = st.idx[oracle.ValueDeclaration]
 	}
-	if got.ValueDeclaration != wantValueDecl {
-		st.errorf("%s: valueDeclaration %d, want %d", what, got.ValueDeclaration, wantValueDecl)
+	if sd.ValueDeclaration != wantValueDecl {
+		st.errorf("%s: valueDeclaration %d, want %d", what, sd.ValueDeclaration, wantValueDecl)
 	}
-	if (oracle.ExportSymbol != nil) != (got.ExportSymbol != nil) {
-		st.errorf("%s: exportSymbol presence %v, want %v", what, got.ExportSymbol != nil, oracle.ExportSymbol != nil)
-	} else if oracle.ExportSymbol != nil && oracle.ExportSymbol.Flags != got.ExportSymbol.Flags {
-		st.errorf("%s: exportSymbol flags %v, want %v", what, got.ExportSymbol.Flags, oracle.ExportSymbol.Flags)
+	if (oracle.ExportSymbol != nil) != (sd.ExportSymbol != 0) {
+		st.errorf("%s: exportSymbol presence %v, want %v", what, sd.ExportSymbol != 0, oracle.ExportSymbol != nil)
+	} else if oracle.ExportSymbol != nil && oracle.ExportSymbol.Flags != st.sa.Symbols[sd.ExportSymbol].Flags {
+		st.errorf("%s: exportSymbol flags %v, want %v", what, st.sa.Symbols[sd.ExportSymbol].Flags, oracle.ExportSymbol.Flags)
 	}
 }
 
