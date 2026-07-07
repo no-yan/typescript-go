@@ -72,10 +72,10 @@ func (a *Arena) String(i StrIndex) string { return a.Strings[i] }
 
 // ── Header getters ─────────────────────────────────────────────────────────
 
-func (a *Arena) Kind(i NodeIndex) ast.Kind        { return a.Headers[i].Kind }
-func (a *Arena) Flags(i NodeIndex) ast.NodeFlags  { return a.Headers[i].Flags }
-func (a *Arena) Loc(i NodeIndex) core.TextRange   { return a.Headers[i].Loc }
-func (a *Arena) Parent(i NodeIndex) NodeIndex     { return a.Headers[i].Parent }
+func (a *Arena) Kind(i NodeIndex) ast.Kind       { return a.Headers[i].Kind }
+func (a *Arena) Flags(i NodeIndex) ast.NodeFlags { return a.Headers[i].Flags }
+func (a *Arena) Loc(i NodeIndex) core.TextRange  { return a.Headers[i].Loc }
+func (a *Arena) Parent(i NodeIndex) NodeIndex    { return a.Headers[i].Parent }
 
 // ListNodes returns a list's elements (nil for the nil list).
 func (a *Arena) ListNodes(li ListIndex) []NodeIndex {

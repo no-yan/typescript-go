@@ -1,0 +1,720 @@
+package astsoa
+
+import (
+	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/binder"
+	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/tspath"
+)
+
+// This file is a faithful subset port of internal/binder/binder.go's
+// declaration layer. Function structure and order mirror the original so the
+// two can be diffed side by side. All diagnostics reporting is elided — but
+// every effect diagnostics paths have on the symbol tables (e.g. creating a
+// fresh symbol after a conflict) is preserved exactly.
+
+// ── bind dispatch (subset of Binder.bind) ──────────────────────────────────
+
+func (b *Binder) bind(node NodeIndex) bool {
+	if node == 0 {
+		return false
+	}
+	switch b.a.Kind(node) {
+	case ast.KindVariableDeclaration, ast.KindBindingElement:
+		b.bindVariableDeclarationOrBindingElement(node)
+	case ast.KindFunctionDeclaration:
+		b.bindFunctionDeclaration(node)
+	case ast.KindClassDeclaration:
+		b.bindClassLikeDeclaration(node)
+	case ast.KindInterfaceDeclaration:
+		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsInterface, ast.SymbolFlagsInterfaceExcludes)
+	case ast.KindTypeAliasDeclaration:
+		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsTypeAlias, ast.SymbolFlagsTypeAliasExcludes)
+	case ast.KindJSTypeAliasDeclaration:
+		// Top-level JSTypeAliasDeclaration nodes are processed in bindContainer
+		if b.a.Kind(b.blockScopeContainer) != ast.KindSourceFile {
+			b.bindBlockScopedDeclaration(node, ast.SymbolFlagsTypeAlias, ast.SymbolFlagsTypeAliasExcludes)
+		}
+	case ast.KindEnumDeclaration:
+		b.bindEnumDeclaration(node)
+	case ast.KindEnumMember:
+		// bindPropertyOrMethodOrAccessor subset: enum member names are literal.
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsEnumMember, ast.SymbolFlagsEnumMemberExcludes)
+	case ast.KindModuleDeclaration:
+		b.bindModuleDeclaration(node)
+	case ast.KindImportEqualsDeclaration, ast.KindNamespaceImport, ast.KindImportSpecifier, ast.KindExportSpecifier:
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsAlias, ast.SymbolFlagsAliasExcludes)
+	case ast.KindImportClause:
+		b.bindImportClause(node)
+	case ast.KindExportDeclaration:
+		b.bindExportDeclaration(node)
+	case ast.KindExportAssignment:
+		b.bindExportAssignment(node)
+	case ast.KindSourceFile:
+		b.bindSourceFileIfExternalModule()
+		// TODO(astsoa): KindNamespaceExportDeclaration (GlobalExports), JS
+		// assignment declarations (BinaryExpression/CallExpression), class
+		// members / parameters / type parameters / object and JSX members,
+		// strict-mode checks, and flow-node assignment are not ported yet.
+	}
+	if b.a.Kind(node) > ast.KindLastToken {
+		containerFlags := b.getContainerFlags(node)
+		if containerFlags == binder.ContainerFlagsNone {
+			b.bindChildren(node)
+		} else {
+			b.bindContainer(node, containerFlags)
+		}
+	}
+	return false
+}
+
+func (b *Binder) bindSourceFileIfExternalModule() {
+	b.setExportContextFlag(b.root)
+	if b.opts.IsExternalModule || b.opts.IsCommonJSModule {
+		b.bindSourceFileAsExternalModule()
+	}
+	// TODO(astsoa): JSON source files.
+}
+
+func (b *Binder) bindSourceFileAsExternalModule() {
+	b.bindAnonymousDeclaration(b.root, ast.SymbolFlagsValueModule, "\""+tspath.RemoveFileExtension(b.opts.FileName)+"\"")
+}
+
+func (b *Binder) bindModuleDeclaration(node NodeIndex) {
+	b.setExportContextFlag(node)
+	if b.isAmbientModule(node) {
+		if b.isModuleAugmentationExternal(node) {
+			b.declareModuleSymbol(node)
+		} else {
+			b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsValueModule, ast.SymbolFlagsValueModuleExcludes)
+			// TODO(astsoa): PatternAmbientModules bookkeeping for wildcard names.
+		}
+	} else {
+		state := b.declareModuleSymbol(node)
+		if state != ast.ModuleInstanceStateNonInstantiated {
+			symbol := b.symbolOf(node)
+			// if module was already merged with some function, class or non-const enum, treat it as non-const-enum-only
+			constEnumOnlyModule := (symbol.Flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsClass|ast.SymbolFlagsRegularEnum) == 0) &&
+				state == ast.ModuleInstanceStateConstEnumOnly &&
+				!b.notConstEnumOnlyModules[symbol]
+			if constEnumOnlyModule {
+				symbol.Flags |= ast.SymbolFlagsConstEnumOnlyModule
+			} else {
+				symbol.Flags &^= ast.SymbolFlagsConstEnumOnlyModule
+				b.notConstEnumOnlyModules[symbol] = true
+			}
+		}
+	}
+}
+
+func (b *Binder) declareModuleSymbol(node NodeIndex) ast.ModuleInstanceState {
+	state := GetModuleInstanceState(b.a, node)
+	instantiated := state != ast.ModuleInstanceStateNonInstantiated
+	b.declareSymbolAndAddToSymbolTable(node,
+		core.IfElse(instantiated, ast.SymbolFlagsValueModule, ast.SymbolFlagsNamespaceModule),
+		core.IfElse(instantiated, ast.SymbolFlagsValueModuleExcludes, ast.SymbolFlagsNamespaceModuleExcludes))
+	return state
+}
+
+func (b *Binder) bindImportClause(node NodeIndex) {
+	if b.a.AsImportClause(node).Name != 0 {
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsAlias, ast.SymbolFlagsAliasExcludes)
+	}
+}
+
+func (b *Binder) bindExportDeclaration(node NodeIndex) {
+	decl := b.a.AsExportDeclaration(node)
+	if b.symbolOf(b.container) == nil {
+		// Export * in some sort of block construct
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsExportStar, b.getDeclarationName(node))
+	} else if decl.ExportClause == 0 {
+		// All export * declarations are collected in an __export symbol
+		b.declareSymbol(b.symbolOf(b.container).exports(), b.symbolOf(b.container), node, ast.SymbolFlagsExportStar, ast.SymbolFlagsNone)
+	} else if b.a.Kind(decl.ExportClause) == ast.KindNamespaceExport {
+		b.declareSymbol(b.symbolOf(b.container).exports(), b.symbolOf(b.container), decl.ExportClause, ast.SymbolFlagsAlias, ast.SymbolFlagsAliasExcludes)
+	}
+}
+
+func (b *Binder) bindExportAssignment(node NodeIndex) {
+	container := b.container
+	if b.symbolOf(container) == nil {
+		// Incorrect export assignment in some sort of block construct
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsValue, b.getDeclarationName(node))
+	} else {
+		flags := core.IfElse(b.expressionIsAlias(b.a.AsExportAssignment(node).Expression), ast.SymbolFlagsAlias, ast.SymbolFlagsProperty)
+		symbol := b.declareSymbol(b.symbolOf(container).exports(), b.symbolOf(container), node, flags, ast.SymbolFlagsAll)
+		if b.a.AsExportAssignment(node).IsExportEquals {
+			// Ensure export assignments have a ValueDeclaration set.
+			b.setValueDeclaration(symbol, node)
+		}
+	}
+}
+
+func (b *Binder) setExportContextFlag(node NodeIndex) {
+	// A declaration source file or ambient module declaration that contains no export declarations (but possibly regular
+	// declarations with export modifiers) is an export context in which declarations are implicitly exported.
+	if b.a.Flags(node)&ast.NodeFlagsAmbient != 0 && !b.hasExportDeclarations(node) {
+		b.a.Headers[node].Flags |= ast.NodeFlagsExportContext
+	} else {
+		b.a.Headers[node].Flags &^= ast.NodeFlagsExportContext
+	}
+}
+
+func (b *Binder) hasExportDeclarations(node NodeIndex) bool {
+	var statements []NodeIndex
+	switch b.a.Kind(node) {
+	case ast.KindSourceFile:
+		statements = b.a.ListNodes(b.a.AsSourceFile(node).Statements)
+	case ast.KindModuleDeclaration:
+		body := b.a.AsModuleDeclaration(node).Body
+		if body != 0 && b.a.Kind(body) == ast.KindModuleBlock {
+			statements = b.a.ListNodes(b.a.AsModuleBlock(body).Statements)
+		}
+	}
+	for _, s := range statements {
+		if k := b.a.Kind(s); k == ast.KindExportDeclaration || k == ast.KindExportAssignment {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Binder) bindClassLikeDeclaration(node NodeIndex) {
+	// TODO(astsoa): KindClassExpression (anonymous declaration + classifiableNames).
+	b.bindBlockScopedDeclaration(node, ast.SymbolFlagsClass, ast.SymbolFlagsClassExcludes)
+	symbol := b.symbolOf(node)
+	prototypeSymbol := b.newSymbol(ast.SymbolFlagsProperty|ast.SymbolFlagsPrototype, "prototype")
+	symbol.exports()[prototypeSymbol.Name] = prototypeSymbol
+	prototypeSymbol.Parent = symbol
+}
+
+func (b *Binder) bindEnumDeclaration(node NodeIndex) {
+	if b.a.ListModifierFlags(b.a.AsEnumDeclaration(node).Modifiers)&ast.ModifierFlagsConst != 0 {
+		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsConstEnum, ast.SymbolFlagsConstEnumExcludes)
+	} else {
+		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsRegularEnum, ast.SymbolFlagsRegularEnumExcludes)
+	}
+}
+
+func (b *Binder) bindVariableDeclarationOrBindingElement(node NodeIndex) {
+	name := b.declarationNameOfBindable(node)
+	if name != 0 && !b.isBindingPattern(name) {
+		switch {
+		// TODO(astsoa): IsVariableDeclarationInitializedToRequire (JS alias).
+		case b.isBlockOrCatchScoped(node):
+			b.bindBlockScopedDeclaration(node, ast.SymbolFlagsBlockScopedVariable, ast.SymbolFlagsBlockScopedVariableExcludes)
+		case b.isPartOfParameterDeclaration(node):
+			b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsFunctionScopedVariable, ast.SymbolFlagsParameterExcludes)
+		default:
+			b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsFunctionScopedVariable, ast.SymbolFlagsFunctionScopedVariableExcludes)
+		}
+	}
+}
+
+func (b *Binder) bindFunctionDeclaration(node NodeIndex) {
+	b.bindBlockScopedDeclaration(node, ast.SymbolFlagsFunction, ast.SymbolFlagsFunctionExcludes)
+}
+
+func (b *Binder) bindAnonymousDeclaration(node NodeIndex, symbolFlags ast.SymbolFlags, name string) {
+	symbol := b.newSymbol(symbolFlags, name)
+	if symbolFlags&(ast.SymbolFlagsEnumMember|ast.SymbolFlagsClassMember) != 0 {
+		symbol.Parent = b.symbolOf(b.container)
+	}
+	b.addDeclarationToSymbol(symbol, node, symbolFlags)
+}
+
+func (b *Binder) bindBlockScopedDeclaration(node NodeIndex, symbolFlags ast.SymbolFlags, symbolExcludes ast.SymbolFlags) {
+	switch b.a.Kind(b.blockScopeContainer) {
+	case ast.KindModuleDeclaration:
+		b.declareModuleMember(node, symbolFlags, symbolExcludes)
+	case ast.KindSourceFile:
+		if b.opts.IsExternalModule || b.opts.IsCommonJSModule {
+			b.declareModuleMember(node, symbolFlags, symbolExcludes)
+			break
+		}
+		fallthrough
+	default:
+		b.declareSymbol(b.getLocals(b.blockScopeContainer), nil /*parent*/, node, symbolFlags, symbolExcludes)
+	}
+}
+
+// ── symbol declaration (subset of declareSymbolEx and friends) ─────────────
+
+func (b *Binder) declareSymbol(symbolTable map[string]*Symbol, parent *Symbol, node NodeIndex, includes ast.SymbolFlags, excludes ast.SymbolFlags) *Symbol {
+	// Mirrors declareSymbolEx with isReplaceableByMethod=false, isComputedName=false.
+	isDefaultExport := b.hasSyntacticModifier(node, ast.ModifierFlagsDefault) ||
+		b.a.Kind(node) == ast.KindExportSpecifier && b.moduleExportNameIsDefault(b.a.AsExportSpecifier(node).Name)
+	var name string
+	switch {
+	case isDefaultExport && parent != nil:
+		name = ast.InternalSymbolNameDefault
+	default:
+		name = b.getDeclarationName(node)
+	}
+	var symbol *Symbol
+	if name == ast.InternalSymbolNameMissing {
+		symbol = b.newSymbol(ast.SymbolFlagsNone, ast.InternalSymbolNameMissing)
+	} else {
+		symbol = symbolTable[name]
+		// TODO(astsoa): classifiableNames bookkeeping.
+		if symbol == nil {
+			symbol = b.newSymbol(ast.SymbolFlagsNone, name)
+			symbolTable[name] = symbol
+		} else if symbol.Flags&excludes != 0 {
+			if !(includes&ast.SymbolFlagsVariable != 0 && symbol.Flags&ast.SymbolFlagsAssignment != 0 ||
+				includes&ast.SymbolFlagsAssignment != 0 && symbol.Flags&ast.SymbolFlagsVariable != 0) {
+				// Diagnostics elided; the table effect (fresh symbol replacing
+				// participation in the merged one) is preserved exactly.
+				if symbol.Flags&ast.SymbolFlagsAccessor != 0 && symbol.Flags&ast.SymbolFlagsAccessor != includes&ast.SymbolFlagsAccessor {
+					symbol.Flags |= ast.SymbolFlagsAccessor
+				}
+				symbol = b.newSymbol(ast.SymbolFlagsNone, name)
+			}
+		}
+	}
+	b.addDeclarationToSymbol(symbol, node, includes)
+	if symbol.Parent == nil {
+		symbol.Parent = parent
+	} else if symbol.Parent != parent {
+		panic("Existing symbol parent should match new one")
+	}
+	return symbol
+}
+
+func (b *Binder) addDeclarationToSymbol(symbol *Symbol, node NodeIndex, symbolFlags ast.SymbolFlags) {
+	symbol.Flags |= symbolFlags
+	b.symbols[node] = symbol
+	if !contains(symbol.Declarations, node) {
+		symbol.Declarations = append(symbol.Declarations, node)
+	}
+	// On merge of const enum module with class or function, reset const enum only flag (namespaces will already recalculate)
+	if symbol.Flags&ast.SymbolFlagsConstEnumOnlyModule != 0 && symbol.Flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsClass|ast.SymbolFlagsRegularEnum) != 0 {
+		symbol.Flags &^= ast.SymbolFlagsConstEnumOnlyModule
+		b.notConstEnumOnlyModules[symbol] = true
+	}
+	if symbolFlags&ast.SymbolFlagsValue != 0 {
+		b.setValueDeclaration(symbol, node)
+	}
+}
+
+func (b *Binder) setValueDeclaration(symbol *Symbol, node NodeIndex) {
+	valueDeclaration := symbol.ValueDeclaration
+	// TODO(astsoa): assignment declarations (JS) never reach this port, so
+	// only the effective-module precedence rule is needed.
+	if valueDeclaration == 0 ||
+		(b.a.Kind(valueDeclaration) != b.a.Kind(node) && b.a.Kind(valueDeclaration) == ast.KindModuleDeclaration) {
+		symbol.ValueDeclaration = node
+	}
+}
+
+func (b *Binder) declareModuleMember(node NodeIndex, symbolFlags ast.SymbolFlags, symbolExcludes ast.SymbolFlags) *Symbol {
+	container := b.container
+	hasExportModifier := b.getCombinedModifierFlags(node)&ast.ModifierFlagsExport != 0 || b.isImplicitlyExportedJSDocDeclaration(node)
+	if symbolFlags&ast.SymbolFlagsAlias != 0 {
+		if b.a.Kind(node) == ast.KindExportSpecifier || (b.a.Kind(node) == ast.KindImportEqualsDeclaration && hasExportModifier) {
+			return b.declareSymbol(b.symbolOf(container).exports(), b.symbolOf(container), node, symbolFlags, symbolExcludes)
+		}
+		return b.declareSymbol(b.getLocals(container), nil /*parent*/, node, symbolFlags, symbolExcludes)
+	}
+	if !b.isAmbientModule(node) && (hasExportModifier || b.a.Flags(container)&ast.NodeFlagsExportContext != 0) {
+		if !b.isLocalsContainer(container) || (b.hasSyntacticModifier(node, ast.ModifierFlagsDefault) && b.getDeclarationName(node) == ast.InternalSymbolNameMissing) {
+			return b.declareSymbol(b.symbolOf(container).exports(), b.symbolOf(container), node, symbolFlags, symbolExcludes)
+			// No local symbol for an unnamed default!
+		}
+		exportKind := ast.SymbolFlagsNone
+		if symbolFlags&ast.SymbolFlagsValue != 0 {
+			exportKind = ast.SymbolFlagsExportValue
+		}
+		local := b.declareSymbol(b.getLocals(container), nil /*parent*/, node, exportKind, symbolExcludes)
+		local.ExportSymbol = b.declareSymbol(b.symbolOf(container).exports(), b.symbolOf(container), node, symbolFlags, symbolExcludes)
+		b.localSymbols[node] = local
+		return local
+	}
+	return b.declareSymbol(b.getLocals(container), nil /*parent*/, node, symbolFlags, symbolExcludes)
+}
+
+func (b *Binder) declareSourceFileMember(node NodeIndex, symbolFlags ast.SymbolFlags, symbolExcludes ast.SymbolFlags) *Symbol {
+	if b.opts.IsExternalModule || b.opts.IsCommonJSModule {
+		return b.declareModuleMember(node, symbolFlags, symbolExcludes)
+	}
+	return b.declareSymbol(b.getLocals(b.root), nil /*parent*/, node, symbolFlags, symbolExcludes)
+}
+
+func (b *Binder) declareSymbolAndAddToSymbolTable(node NodeIndex, symbolFlags ast.SymbolFlags, symbolExcludes ast.SymbolFlags) *Symbol {
+	switch b.a.Kind(b.container) {
+	case ast.KindModuleDeclaration:
+		return b.declareModuleMember(node, symbolFlags, symbolExcludes)
+	case ast.KindSourceFile:
+		return b.declareSourceFileMember(node, symbolFlags, symbolExcludes)
+	case ast.KindEnumDeclaration:
+		return b.declareSymbol(b.symbolOf(b.container).exports(), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
+	case ast.KindTypeLiteral, ast.KindObjectLiteralExpression, ast.KindInterfaceDeclaration, ast.KindJsxAttributes:
+		return b.declareSymbol(b.symbolOf(b.container).members(), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
+	case ast.KindClassExpression, ast.KindClassDeclaration:
+		// TODO(astsoa): class member static/instance split; members are not
+		// bound in this subset, so this path only serves nested aliases.
+		return b.declareSymbol(b.symbolOf(b.container).members(), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
+	default:
+		return b.declareSymbol(b.getLocals(b.container), nil /*parent*/, node, symbolFlags, symbolExcludes)
+	}
+}
+
+// ── declaration names ──────────────────────────────────────────────────────
+
+func (b *Binder) getDeclarationName(node NodeIndex) string {
+	if b.a.Kind(node) == ast.KindExportAssignment {
+		return core.IfElse(b.a.AsExportAssignment(node).IsExportEquals, ast.InternalSymbolNameExportEquals, ast.InternalSymbolNameDefault)
+	}
+	name := b.nameOfDeclaration(node)
+	if name != 0 {
+		if b.isAmbientModule(node) {
+			if b.isGlobalScopeAugmentation(node) {
+				return ast.InternalSymbolNameGlobal
+			}
+			return "\"" + b.a.String(b.a.AsStringLiteral(name).Text) + "\""
+		}
+		switch b.a.Kind(name) {
+		case ast.KindIdentifier:
+			return b.a.String(b.a.AsIdentifier(name).Text)
+		case ast.KindStringLiteral:
+			return b.a.String(b.a.AsStringLiteral(name).Text)
+		}
+		// TODO(astsoa): private identifiers, numeric literals, computed and
+		// JSX names — not reachable from the bound subset.
+		return ast.InternalSymbolNameMissing
+	}
+	switch b.a.Kind(node) {
+	case ast.KindExportDeclaration:
+		return ast.InternalSymbolNameExportStar
+	case ast.KindSourceFile:
+		return ast.InternalSymbolNameExportEquals
+	}
+	return ast.InternalSymbolNameMissing
+}
+
+// nameOfDeclaration extends declarationNameOf with the import/export kinds
+// the binder subset declares.
+func (b *Binder) nameOfDeclaration(node NodeIndex) NodeIndex {
+	switch b.a.Kind(node) {
+	case ast.KindImportClause:
+		return b.a.AsImportClause(node).Name
+	case ast.KindNamespaceImport:
+		return b.a.AsNamespaceImport(node).Name
+	case ast.KindNamespaceExport:
+		return b.a.AsNamespaceExport(node).Name
+	case ast.KindImportSpecifier:
+		return b.a.AsImportSpecifier(node).Name
+	case ast.KindExportSpecifier:
+		return b.a.AsExportSpecifier(node).Name
+	case ast.KindBindingElement:
+		return b.a.AsBindingElement(node).Name
+	case ast.KindEnumMember:
+		return b.a.AsEnumMember(node).Name
+	}
+	return b.a.declarationNameOf(node)
+}
+
+// declarationNameOfBindable is nameOfDeclaration for variable-like nodes.
+func (b *Binder) declarationNameOfBindable(node NodeIndex) NodeIndex {
+	if b.a.Kind(node) == ast.KindBindingElement {
+		return b.a.AsBindingElement(node).Name
+	}
+	return b.a.AsVariableDeclaration(node).Name
+}
+
+// ── containers and traversal ───────────────────────────────────────────────
+
+func (b *Binder) bindContainer(node NodeIndex, containerFlags binder.ContainerFlags) {
+	saveContainer := b.container
+	savedBlockScopeContainer := b.blockScopeContainer
+	if containerFlags&binder.ContainerFlagsIsContainer != 0 {
+		b.container = node
+		b.blockScopeContainer = node
+		// TODO(astsoa): addToContainerChain (NextContainer side table).
+	} else if containerFlags&binder.ContainerFlagsIsBlockScopedContainer != 0 {
+		b.blockScopeContainer = node
+	}
+	// TODO(astsoa): control-flow container machinery is not ported.
+	b.bindChildren(node)
+	if b.a.Kind(node) == ast.KindSourceFile && b.a.Flags(node)&ast.NodeFlagsJavaScriptFile != 0 {
+		// Binding of top-level JSTypeAliasDeclaration nodes is deferred to ensure CommonJS module
+		// indicators, if any, are processed first.
+		for _, statement := range b.a.ListNodes(b.a.AsSourceFile(node).Statements) {
+			if b.a.Kind(statement) == ast.KindJSTypeAliasDeclaration {
+				b.bindBlockScopedDeclaration(statement, ast.SymbolFlagsTypeAlias, ast.SymbolFlagsTypeAliasExcludes)
+			}
+		}
+		// TODO(astsoa): declareCommonJSVariable("module"/"exports") for CommonJS files.
+	}
+	if b.a.Kind(node) == ast.KindSourceFile && (b.opts.IsExternalModule || b.opts.IsCommonJSModule) || b.isAmbientModule(node) {
+		b.bindCommonJSTypeExports(b.symbolOf(node))
+	}
+	b.container = saveContainer
+	b.blockScopeContainer = savedBlockScopeContainer
+}
+
+func (b *Binder) bindCommonJSTypeExports(moduleSymbol *Symbol) {
+	if moduleSymbol == nil {
+		return
+	}
+	moduleExports := moduleSymbol.Exports
+	if exportEquals := moduleExports[ast.InternalSymbolNameExportEquals]; exportEquals != nil {
+		for _, symbol := range moduleExports {
+			if symbol.Name != ast.InternalSymbolNameExportEquals && symbol.Flags&(ast.SymbolFlagsType|ast.SymbolFlagsNamespace) != 0 {
+				exportEquals.exports()[symbol.Name] = symbol
+				exportEquals.Flags |= ast.SymbolFlagsNamespaceModule
+			}
+		}
+	}
+}
+
+func (b *Binder) bindChildren(node NodeIndex) {
+	switch b.a.Kind(node) {
+	case ast.KindSourceFile:
+		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsSourceFile(node).Statements))
+	case ast.KindBlock:
+		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsBlock(node).Statements))
+	case ast.KindModuleBlock:
+		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsModuleBlock(node).Statements))
+	default:
+		b.a.ForEachChild(node, func(child NodeIndex) bool { return b.bind(child) })
+	}
+}
+
+func (b *Binder) bindEachStatementFunctionsFirst(statements []NodeIndex) {
+	for _, node := range statements {
+		if b.a.Kind(node) == ast.KindFunctionDeclaration {
+			b.bind(node)
+		}
+	}
+	for _, node := range statements {
+		if b.a.Kind(node) != ast.KindFunctionDeclaration {
+			b.bind(node)
+		}
+	}
+}
+
+// getContainerFlags ports binder.GetContainerFlags.
+func (b *Binder) getContainerFlags(node NodeIndex) binder.ContainerFlags {
+	switch b.a.Kind(node) {
+	case ast.KindClassExpression, ast.KindClassDeclaration, ast.KindEnumDeclaration, ast.KindObjectLiteralExpression, ast.KindTypeLiteral,
+		ast.KindJsxAttributes:
+		return binder.ContainerFlagsIsContainer
+	case ast.KindInterfaceDeclaration:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsInterface
+	case ast.KindModuleDeclaration, ast.KindTypeAliasDeclaration, ast.KindJSTypeAliasDeclaration, ast.KindMappedType, ast.KindIndexSignature:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsHasLocals
+	case ast.KindSourceFile:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals
+	case ast.KindGetAccessor, ast.KindSetAccessor, ast.KindMethodDeclaration, ast.KindConstructor, ast.KindFunctionDeclaration,
+		ast.KindClassStaticBlockDeclaration:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsThisContainer
+	case ast.KindMethodSignature, ast.KindCallSignature, ast.KindFunctionType, ast.KindConstructSignature, ast.KindConstructorType:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsPropagatesThisKeyword
+	case ast.KindFunctionExpression:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsFunctionExpression | binder.ContainerFlagsIsThisContainer
+	case ast.KindArrowFunction:
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsFunctionExpression | binder.ContainerFlagsPropagatesThisKeyword
+	case ast.KindModuleBlock:
+		return binder.ContainerFlagsIsControlFlowContainer
+	case ast.KindPropertyDeclaration:
+		if b.a.AsPropertyDeclaration(node).Initializer != 0 {
+			return binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsIsThisContainer
+		}
+		return binder.ContainerFlagsNone
+	case ast.KindCatchClause, ast.KindForStatement, ast.KindForInStatement, ast.KindForOfStatement, ast.KindCaseBlock:
+		return binder.ContainerFlagsIsBlockScopedContainer | binder.ContainerFlagsHasLocals
+	case ast.KindBlock:
+		if b.isFunctionLikeKind(b.a.Kind(b.a.Parent(node))) || b.a.Kind(b.a.Parent(node)) == ast.KindClassStaticBlockDeclaration {
+			return binder.ContainerFlagsNone
+		}
+		return binder.ContainerFlagsIsBlockScopedContainer | binder.ContainerFlagsHasLocals
+	}
+	// Note: GetAccessor/SetAccessor/MethodDeclaration in object literals or
+	// class expressions get extra flags in the original; the difference only
+	// affects flow, which is not ported.
+	return binder.ContainerFlagsNone
+}
+
+// ── predicate ports (from internal/ast/utilities.go) ───────────────────────
+
+func (b *Binder) isAmbientModule(node NodeIndex) bool {
+	if b.a.Kind(node) != ast.KindModuleDeclaration {
+		return false
+	}
+	return b.a.Kind(b.a.AsModuleDeclaration(node).Name) == ast.KindStringLiteral || b.isGlobalScopeAugmentation(node)
+}
+
+func (b *Binder) isGlobalScopeAugmentation(node NodeIndex) bool {
+	return b.a.AsModuleDeclaration(node).Keyword == ast.KindGlobalKeyword
+}
+
+func (b *Binder) isModuleAugmentationExternal(node NodeIndex) bool {
+	switch b.a.Kind(b.a.Parent(node)) {
+	case ast.KindSourceFile:
+		return b.opts.IsExternalModule
+	case ast.KindModuleBlock:
+		grandParent := b.a.Parent(b.a.Parent(node))
+		return b.isAmbientModule(grandParent) && b.a.Kind(b.a.Parent(grandParent)) == ast.KindSourceFile && !b.opts.IsExternalModule
+	}
+	return false
+}
+
+func (b *Binder) isImplicitlyExportedJSDocDeclaration(node NodeIndex) bool {
+	if b.a.Kind(b.a.Parent(node)) != ast.KindSourceFile || !(b.opts.IsExternalModule || b.opts.IsCommonJSModule) {
+		return false
+	}
+	if b.a.Kind(node) == ast.KindJSTypeAliasDeclaration {
+		return true
+	}
+	// A reparsed ModuleDeclaration synthesized from a JSDoc @typedef/@callback
+	// dotted name should also be treated as implicitly exported in modules.
+	return b.a.Kind(node) == ast.KindModuleDeclaration && b.a.Flags(node)&ast.NodeFlagsReparsed != 0
+}
+
+func (b *Binder) isBindingPattern(name NodeIndex) bool {
+	k := b.a.Kind(name)
+	return k == ast.KindObjectBindingPattern || k == ast.KindArrayBindingPattern
+}
+
+// getRootDeclaration walks BindingElement chains up to the declaration.
+func (b *Binder) getRootDeclaration(node NodeIndex) NodeIndex {
+	for b.a.Kind(node) == ast.KindBindingElement {
+		node = b.a.Parent(b.a.Parent(node)) // BindingElement -> BindingPattern -> declaration
+	}
+	return node
+}
+
+func (b *Binder) getCombinedNodeFlags(node NodeIndex) ast.NodeFlags {
+	return getCombinedFlagsSoA(b.a, node, func(i NodeIndex) ast.NodeFlags { return b.a.Flags(i) })
+}
+
+func (b *Binder) getCombinedModifierFlags(node NodeIndex) ast.ModifierFlags {
+	return getCombinedFlagsSoA(b.a, node, func(i NodeIndex) ast.ModifierFlags { return b.a.ListModifierFlags(b.modifiersOf(i)) })
+}
+
+func getCombinedFlagsSoA[T ~uint32](a *Arena, node NodeIndex, getFlags func(NodeIndex) T) T {
+	for a.Kind(node) == ast.KindBindingElement {
+		node = a.Parent(a.Parent(node))
+	}
+	flags := getFlags(node)
+	if a.Kind(node) == ast.KindVariableDeclaration {
+		node = a.Parent(node)
+	}
+	if node != 0 && a.Kind(node) == ast.KindVariableDeclarationList {
+		flags |= getFlags(node)
+		node = a.Parent(node)
+	}
+	if node != 0 && a.Kind(node) == ast.KindVariableStatement {
+		flags |= getFlags(node)
+	}
+	return flags
+}
+
+func (b *Binder) isBlockOrCatchScoped(node NodeIndex) bool {
+	if b.getCombinedNodeFlags(node)&ast.NodeFlagsBlockScoped != 0 {
+		return true
+	}
+	root := b.getRootDeclaration(node)
+	return b.a.Kind(root) == ast.KindVariableDeclaration && b.a.Kind(b.a.Parent(root)) == ast.KindCatchClause
+}
+
+func (b *Binder) isPartOfParameterDeclaration(node NodeIndex) bool {
+	return b.a.Kind(b.getRootDeclaration(node)) == ast.KindParameter
+}
+
+func (b *Binder) hasSyntacticModifier(node NodeIndex, flags ast.ModifierFlags) bool {
+	return b.a.ListModifierFlags(b.modifiersOf(node))&flags != 0
+}
+
+// modifiersOf returns the modifier list of the kinds the subset binds.
+func (b *Binder) modifiersOf(node NodeIndex) ListIndex {
+	switch b.a.Kind(node) {
+	case ast.KindFunctionDeclaration:
+		return b.a.AsFunctionDeclaration(node).Modifiers
+	case ast.KindClassDeclaration:
+		return b.a.AsClassDeclaration(node).Modifiers
+	case ast.KindClassExpression:
+		return b.a.AsClassExpression(node).Modifiers
+	case ast.KindInterfaceDeclaration:
+		return b.a.AsInterfaceDeclaration(node).Modifiers
+	case ast.KindTypeAliasDeclaration, ast.KindJSTypeAliasDeclaration:
+		return b.a.AsTypeAliasDeclaration(node).Modifiers
+	case ast.KindEnumDeclaration:
+		return b.a.AsEnumDeclaration(node).Modifiers
+	case ast.KindModuleDeclaration:
+		return b.a.AsModuleDeclaration(node).Modifiers
+	case ast.KindVariableStatement:
+		return b.a.AsVariableStatement(node).Modifiers
+	case ast.KindImportDeclaration, ast.KindJSImportDeclaration:
+		return b.a.AsImportDeclaration(node).Modifiers
+	case ast.KindImportEqualsDeclaration:
+		return b.a.AsImportEqualsDeclaration(node).Modifiers
+	case ast.KindExportDeclaration:
+		return b.a.AsExportDeclaration(node).Modifiers
+	case ast.KindExportAssignment:
+		return b.a.AsExportAssignment(node).Modifiers
+	}
+	return 0
+}
+
+func (b *Binder) moduleExportNameIsDefault(name NodeIndex) bool {
+	switch b.a.Kind(name) {
+	case ast.KindIdentifier:
+		return b.a.String(b.a.AsIdentifier(name).Text) == ast.InternalSymbolNameDefault
+	case ast.KindStringLiteral:
+		return b.a.String(b.a.AsStringLiteral(name).Text) == ast.InternalSymbolNameDefault
+	}
+	return false
+}
+
+func (b *Binder) expressionIsAlias(node NodeIndex) bool {
+	return b.isEntityNameExpression(node) || b.a.Kind(node) == ast.KindClassExpression
+}
+
+func (b *Binder) isEntityNameExpression(node NodeIndex) bool {
+	if b.a.Kind(node) == ast.KindIdentifier {
+		return true
+	}
+	if b.a.Kind(node) == ast.KindPropertyAccessExpression {
+		p := b.a.AsPropertyAccessExpression(node)
+		return b.a.Kind(p.Name) == ast.KindIdentifier && b.isEntityNameExpression(p.Expression)
+	}
+	return false
+}
+
+// isLocalsContainer mirrors ast.IsLocalsContainer for the kinds reachable as
+// b.container in this subset.
+func (b *Binder) isLocalsContainer(node NodeIndex) bool {
+	switch b.a.Kind(node) {
+	case ast.KindSourceFile, ast.KindModuleDeclaration, ast.KindBlock, ast.KindModuleBlock,
+		ast.KindTypeAliasDeclaration, ast.KindJSTypeAliasDeclaration, ast.KindMappedType, ast.KindIndexSignature,
+		ast.KindFunctionDeclaration, ast.KindFunctionExpression, ast.KindArrowFunction, ast.KindMethodDeclaration,
+		ast.KindMethodSignature, ast.KindConstructor, ast.KindGetAccessor, ast.KindSetAccessor,
+		ast.KindCallSignature, ast.KindConstructSignature, ast.KindFunctionType, ast.KindConstructorType,
+		ast.KindClassStaticBlockDeclaration, ast.KindCatchClause, ast.KindForStatement, ast.KindForInStatement,
+		ast.KindForOfStatement, ast.KindCaseBlock:
+		return true
+	}
+	return false
+}
+
+func (b *Binder) isFunctionLikeKind(k ast.Kind) bool {
+	switch k {
+	case ast.KindFunctionDeclaration, ast.KindFunctionExpression, ast.KindArrowFunction, ast.KindMethodDeclaration,
+		ast.KindMethodSignature, ast.KindConstructor, ast.KindGetAccessor, ast.KindSetAccessor,
+		ast.KindCallSignature, ast.KindConstructSignature, ast.KindIndexSignature, ast.KindFunctionType,
+		ast.KindConstructorType:
+		return true
+	}
+	return false
+}
+
+func contains(s []NodeIndex, v NodeIndex) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
