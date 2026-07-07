@@ -121,4 +121,75 @@ func TestKindsForDef(t *testing.T) {
 	if len(got) != 2 || got[0] != "JSDocParameterTag" || got[1] != "JSDocPropertyTag" {
 		t.Errorf("JSDocParameterOrPropertyTag kinds: %v", got)
 	}
+	// def-level "kind" overrides: string and array forms
+	if got := s.KindsForDef(s.Defs["ArrayTypeNode"]); len(got) != 1 || got[0] != "ArrayType" {
+		t.Errorf("ArrayTypeNode kinds: %v", got)
+	}
+	got = s.KindsForDef(s.Defs["TypeAliasDeclaration"])
+	if len(got) != 2 || got[0] != "TypeAliasDeclaration" || got[1] != "JSTypeAliasDeclaration" {
+		t.Errorf("TypeAliasDeclaration kinds: %v", got)
+	}
+}
+
+func TestClassifyEnumAndGenericNodeMembers(t *testing.T) {
+	s := loadTestSchema(t)
+	// BinaryExpression.OperatorToken has the alias-less type BinaryOperatorToken
+	ms := s.ResolveMembers(s.Defs["BinaryExpression"])
+	found := map[string]ResolvedMember{}
+	for _, m := range ms {
+		found[m.Name] = m
+	}
+	if found["OperatorToken"].Class != ClassNode {
+		t.Errorf("OperatorToken: got %v, want ClassNode", found["OperatorToken"].Class)
+	}
+	// ImportClause.PhaseModifier is an ast.Kind-valued enum member
+	ms = s.ResolveMembers(s.Defs["ImportClause"])
+	for _, m := range ms {
+		if m.Name == "PhaseModifier" {
+			if m.Class != ClassEnum || m.EnumType != "ast.Kind" {
+				t.Errorf("PhaseModifier: got (%v, %q)", m.Class, m.EnumType)
+			}
+		}
+	}
+	// TemplateHead carries TokenFlags
+	ms = s.ResolveMembers(s.Defs["TemplateHead"])
+	for _, m := range ms {
+		if m.Name == "TemplateFlags" || m.Name == "TokenFlags" {
+			if m.Class != ClassEnum {
+				t.Errorf("%s: got %v, want ClassEnum", m.Name, m.Class)
+			}
+		}
+	}
+	// JSDocTypeTag.TypeExpression has generic type "Node"
+	ms = s.ResolveMembers(s.Defs["JSDocTypeTag"])
+	for _, m := range ms {
+		if m.Name == "TypeExpression" && m.Class != ClassNode {
+			t.Errorf("JSDocTypeTag.TypeExpression: got %v, want ClassNode", m.Class)
+		}
+	}
+}
+
+// Union-typed members ("type": ["QuestionToken", "ExclamationToken"]) are
+// still single node children — both directly and via inherited base fields.
+func TestClassifyUnionTypedMembers(t *testing.T) {
+	s := loadTestSchema(t)
+	ms := s.ResolveMembers(s.Defs["PropertySignatureDeclaration"])
+	found := false
+	for _, m := range ms {
+		if m.Name == "PostfixToken" {
+			found = true
+			if m.Class != ClassNode {
+				t.Errorf("PostfixToken (inherited union type): got %v, want ClassNode", m.Class)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("PostfixToken not resolved")
+	}
+	ms = s.ResolveMembers(s.Defs["MappedTypeNode"])
+	for _, m := range ms {
+		if (m.Name == "ReadonlyToken" || m.Name == "QuestionToken") && m.Class != ClassNode {
+			t.Errorf("MappedTypeNode.%s (union type): got %v, want ClassNode", m.Name, m.Class)
+		}
+	}
 }

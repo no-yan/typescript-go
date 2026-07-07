@@ -22,6 +22,7 @@ const (
 	ClassRawNodes                        // []*Node → ListIndex (no Loc)
 	ClassString                          // string → StrIndex
 	ClassBool                            // bool → bool
+	ClassEnum                            // integer-valued enum (ast.NodeFlags etc.) → stored directly
 	ClassSkip                            // not represented (goOnly pointers, any, raw string lists)
 )
 
@@ -39,6 +40,8 @@ func (c MemberClass) String() string {
 		return "String"
 	case ClassBool:
 		return "Bool"
+	case ClassEnum:
+		return "Enum"
 	default:
 		return "Skip"
 	}
@@ -73,6 +76,7 @@ type rawBase struct {
 // Def is one node definition from ast.json.
 type Def struct {
 	Name               string
+	KindOverride       json.RawMessage // string or []string
 	Extends            []string
 	Members            []rawMember
 	Arena              bool
@@ -81,11 +85,12 @@ type Def struct {
 }
 
 type rawDef struct {
-	Extends            []string    `json:"extends"`
-	Members            []rawMember `json:"members"`
-	Arena              bool        `json:"arena"`
-	HandWritten        bool        `json:"handWritten"`
-	HandWrittenVisitor bool        `json:"handWrittenVisitor"`
+	Kind               json.RawMessage `json:"kind"` // string or []string; overrides the def-name kind
+	Extends            []string        `json:"extends"`
+	Members            []rawMember     `json:"members"`
+	Arena              bool            `json:"arena"`
+	HandWritten        bool            `json:"handWritten"`
+	HandWrittenVisitor bool            `json:"handWrittenVisitor"`
 }
 
 type Schema struct {
@@ -101,6 +106,7 @@ type Schema struct {
 type ResolvedMember struct {
 	Name     string
 	Class    MemberClass
+	EnumType string // Go type for ClassEnum members, e.g. "ast.NodeFlags"
 	Optional bool
 	Private  bool
 }
@@ -141,6 +147,7 @@ func LoadSchema(path string) (*Schema, error) {
 	for name, rd := range root.Nodes.Definitions {
 		s.Defs[name] = &Def{
 			Name:               name,
+			KindOverride:       rd.Kind,
 			Extends:            rd.Extends,
 			Members:            rd.Members,
 			Arena:              rd.Arena,
@@ -154,7 +161,7 @@ func LoadSchema(path string) (*Schema, error) {
 }
 
 // typeString decodes a member type that may be a string or a union array.
-// For union arrays (only used by Kind pseudo-members) it returns "".
+// For union arrays it returns "".
 func typeString(raw json.RawMessage) string {
 	if raw == nil {
 		return ""
@@ -164,6 +171,31 @@ func typeString(raw json.RawMessage) string {
 		return s
 	}
 	return ""
+}
+
+type unionKind int
+
+const (
+	notUnion  unionKind = iota
+	nodeUnion           // ["QuestionToken", "ExclamationToken"] → *Node child
+	kindUnion           // ["SyntaxKind.PlusToken", ...] → ast.Kind value
+)
+
+// classifyUnion distinguishes the two union forms in the schema: unions of
+// type names are single *Node children in Go, while unions of SyntaxKind.*
+// names are stored as plain ast.Kind values.
+func classifyUnion(raw json.RawMessage) unionKind {
+	if raw == nil {
+		return notUnion
+	}
+	var union []string
+	if json.Unmarshal(raw, &union) != nil || len(union) == 0 {
+		return notUnion
+	}
+	if strings.HasPrefix(union[0], "SyntaxKind.") {
+		return kindUnion
+	}
+	return nodeUnion
 }
 
 // findBaseField searches the extends chain (breadth-first) for a field.
@@ -184,34 +216,46 @@ func (s *Schema) findBaseField(extends []string, name string) (rawBaseField, boo
 	return rawBaseField{}, false
 }
 
+// enumTypes maps schema value-enum type names to their Go types. These are
+// plain integers, so they are stored directly in the payload.
+var enumTypes = map[string]string{
+	"NodeFlags":                     "ast.NodeFlags",
+	"TokenFlags":                    "ast.TokenFlags",
+	"ModifierFlags":                 "ast.ModifierFlags",
+	"ImportPhaseModifierSyntaxKind": "ast.Kind",
+}
+
 // classify maps a resolved (type, list) pair to a MemberClass.
-func (s *Schema) classify(typ string, list string) MemberClass {
+func (s *Schema) classify(typ string, list string) (MemberClass, string) {
 	switch list {
 	case "NodeList":
-		return ClassNodeList
+		return ClassNodeList, ""
 	case "ModifierList":
-		return ClassModifierList
+		return ClassModifierList, ""
 	case "raw":
 		if typ == "string" {
-			return ClassSkip // e.g. JSDocCommentBase.text []string — not a child, deferred
+			return ClassSkip, "" // e.g. JSDocCommentBase.text []string — not a child, deferred
 		}
-		return ClassRawNodes
+		return ClassRawNodes, ""
 	}
 	switch typ {
 	case "string":
-		return ClassString
+		return ClassString, ""
 	case "bool":
-		return ClassBool
-	case "any", "":
-		return ClassSkip
+		return ClassBool, ""
+	case "any", "", "SymbolTable":
+		return ClassSkip, ""
+	}
+	if goType, ok := enumTypes[typ]; ok {
+		return ClassEnum, goType
 	}
 	if strings.HasPrefix(typ, "*") || strings.Contains(typ, ".") {
-		return ClassSkip // Go-only pointer types like *FlowNode
+		return ClassSkip, "" // Go-only pointer types like *FlowNode
 	}
 	if _, ok := s.ListAliases[typ]; ok {
-		return ClassNodeList
+		return ClassNodeList, ""
 	}
-	return ClassNode // definitions, aliases, token kinds — all *Node in Go
+	return ClassNode, "" // definitions, aliases, token kinds, generic Node — all *Node in Go
 }
 
 // ResolveMembers returns the definition's members in schema (= visit) order,
@@ -224,18 +268,29 @@ func (s *Schema) ResolveMembers(d *Def) []ResolvedMember {
 			continue
 		}
 		typ := typeString(m.Type)
+		union := classifyUnion(m.Type)
 		list := m.List
-		if m.Inherited && (typ == "" || list == "") {
+		if m.Inherited && (typ == "" && union == notUnion || list == "") {
 			if f, ok := s.findBaseField(d.Extends, m.Name); ok {
-				if typ == "" {
+				if typ == "" && union == notUnion {
 					typ = typeString(f.Type)
+					union = classifyUnion(f.Type)
 				}
 				if list == "" {
 					list = f.List
 				}
 			}
 		}
-		class := s.classify(typ, list)
+		var class MemberClass
+		var enumType string
+		switch {
+		case union == nodeUnion && list == "":
+			class = ClassNode
+		case union == kindUnion && list == "":
+			class, enumType = ClassEnum, "ast.Kind"
+		default:
+			class, enumType = s.classify(typ, list)
+		}
 		if m.GoOnly && class == ClassNode {
 			// goOnly members are Go-side extras (e.g. flow nodes) — never children
 			class = ClassSkip
@@ -243,6 +298,7 @@ func (s *Schema) ResolveMembers(d *Def) []ResolvedMember {
 		out = append(out, ResolvedMember{
 			Name:     m.Name,
 			Class:    class,
+			EnumType: enumType,
 			Optional: m.Optional,
 			Private:  m.Private || isLowercase(m.Name),
 		})
@@ -250,10 +306,20 @@ func (s *Schema) ResolveMembers(d *Def) []ResolvedMember {
 	return out
 }
 
-// KindsForDef returns the Kind names a definition covers. Most definitions
-// map 1:1 to a kind of the same name; multi-kind definitions declare a "Kind"
-// pseudo-member with a union of SyntaxKind.* names.
+// KindsForDef returns the Kind names a definition covers, resolved from (in
+// priority order): the def-level "kind" override (string or array), the
+// "Kind" pseudo-member's SyntaxKind.* union, or the definition name itself.
 func (s *Schema) KindsForDef(d *Def) []string {
+	if d.KindOverride != nil {
+		var one string
+		if json.Unmarshal(d.KindOverride, &one) == nil {
+			return []string{one}
+		}
+		var many []string
+		if json.Unmarshal(d.KindOverride, &many) == nil && len(many) > 0 {
+			return many
+		}
+	}
 	for _, m := range d.Members {
 		if m.Name != "Kind" {
 			continue
