@@ -23,10 +23,43 @@ func (b *Binder) bind(node NodeIndex) bool {
 		return false
 	}
 	switch b.a.Kind(node) {
-	case ast.KindVariableDeclaration, ast.KindBindingElement:
+	case ast.KindIdentifier:
+		b.fa.FlowOf[node] = b.currentFlow
+	case ast.KindThisKeyword, ast.KindSuperKeyword:
+		if b.a.Kind(node) == ast.KindThisKeyword {
+			b.seenThisKeyword = true
+		}
+		b.fa.FlowOf[node] = b.currentFlow
+	case ast.KindQualifiedName:
+		if b.currentFlow != 0 && b.isPartOfTypeQuery(node) {
+			b.fa.FlowOf[node] = b.currentFlow
+		}
+	case ast.KindMetaProperty:
+		b.fa.FlowOf[node] = b.currentFlow
+	case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression:
+		if b.currentFlow != 0 && b.isNarrowableReference(node) {
+			b.setFlowNode(node, b.currentFlow)
+		}
+	case ast.KindThisType:
+		b.seenThisKeyword = true
+	case ast.KindVariableDeclaration:
 		b.bindVariableDeclarationOrBindingElement(node)
+	case ast.KindBindingElement:
+		b.fa.FlowOf[node] = b.currentFlow
+		b.bindVariableDeclarationOrBindingElement(node)
+	case ast.KindMethodDeclaration, ast.KindGetAccessor, ast.KindSetAccessor:
+		// Flow-only subset of bindPropertyOrMethodOrAccessor; member symbol
+		// declaration is not ported.
+		if !b.opts.IsDeclarationFile && b.a.Flags(node)&ast.NodeFlagsAmbient == 0 && b.isAsyncFunction(node) {
+			b.emitFlags |= ast.NodeFlagsHasAsyncFunctions
+		}
+		if b.currentFlow != 0 && b.isObjectLiteralOrClassExpressionMethodOrAccessor(node) {
+			b.setFlowNode(node, b.currentFlow)
+		}
 	case ast.KindFunctionDeclaration:
 		b.bindFunctionDeclaration(node)
+	case ast.KindFunctionExpression, ast.KindArrowFunction:
+		b.bindFunctionExpression(node)
 	case ast.KindClassDeclaration:
 		b.bindClassLikeDeclaration(node)
 	case ast.KindInterfaceDeclaration:
@@ -57,16 +90,27 @@ func (b *Binder) bind(node NodeIndex) bool {
 		b.bindSourceFileIfExternalModule()
 		// TODO(astsoa): KindNamespaceExportDeclaration (GlobalExports), JS
 		// assignment declarations (BinaryExpression/CallExpression), class
-		// members / parameters / type parameters / object and JSX members,
-		// strict-mode checks, and flow-node assignment are not ported yet.
+		// member / parameter / type parameter / object and JSX member symbols,
+		// and strict-mode checks are not ported yet.
 	}
+	thisNodeOrAnySubnodesHasError := b.a.Flags(node)&ast.NodeFlagsThisNodeHasError != 0
 	if b.a.Kind(node) > ast.KindLastToken {
+		saveSeenParseError := b.seenParseError
+		b.seenParseError = false
 		containerFlags := b.getContainerFlags(node)
 		if containerFlags == binder.ContainerFlagsNone {
 			b.bindChildren(node)
 		} else {
 			b.bindContainer(node, containerFlags)
 		}
+		if b.seenParseError {
+			thisNodeOrAnySubnodesHasError = true
+		}
+		b.seenParseError = saveSeenParseError
+	}
+	if thisNodeOrAnySubnodesHasError {
+		b.a.Headers[node].Flags |= ast.NodeFlagsThisNodeOrAnySubNodesHasError
+		b.seenParseError = true
 	}
 	return false
 }
@@ -219,7 +263,24 @@ func (b *Binder) bindVariableDeclarationOrBindingElement(node NodeIndex) {
 }
 
 func (b *Binder) bindFunctionDeclaration(node NodeIndex) {
+	if !b.opts.IsDeclarationFile && b.a.Flags(node)&ast.NodeFlagsAmbient == 0 && b.isAsyncFunction(node) {
+		b.emitFlags |= ast.NodeFlagsHasAsyncFunctions
+	}
 	b.bindBlockScopedDeclaration(node, ast.SymbolFlagsFunction, ast.SymbolFlagsFunctionExcludes)
+}
+
+func (b *Binder) bindFunctionExpression(node NodeIndex) {
+	if !b.opts.IsDeclarationFile && b.a.Flags(node)&ast.NodeFlagsAmbient == 0 && b.isAsyncFunction(node) {
+		b.emitFlags |= ast.NodeFlagsHasAsyncFunctions
+	}
+	b.setFlowNode(node, b.currentFlow)
+	bindingName := b.nameFunction
+	if b.a.Kind(node) == ast.KindFunctionExpression {
+		if name := b.a.AsFunctionExpression(node).Name; name != 0 {
+			bindingName = b.a.AsIdentifier(name).Text
+		}
+	}
+	b.bindAnonymousDeclaration(node, ast.SymbolFlagsFunction, bindingName)
 }
 
 func (b *Binder) bindAnonymousDeclaration(node NodeIndex, symbolFlags ast.SymbolFlags, name StrIndex) {
@@ -439,6 +500,7 @@ func (b *Binder) declarationNameOfBindable(node NodeIndex) NodeIndex {
 
 func (b *Binder) bindContainer(node NodeIndex, containerFlags binder.ContainerFlags) {
 	saveContainer := b.container
+	saveThisContainer := b.thisContainer
 	savedBlockScopeContainer := b.blockScopeContainer
 	if containerFlags&binder.ContainerFlagsIsContainer != 0 {
 		b.container = node
@@ -447,8 +509,97 @@ func (b *Binder) bindContainer(node NodeIndex, containerFlags binder.ContainerFl
 	} else if containerFlags&binder.ContainerFlagsIsBlockScopedContainer != 0 {
 		b.blockScopeContainer = node
 	}
-	// TODO(astsoa): control-flow container machinery is not ported.
-	b.bindChildren(node)
+	if containerFlags&binder.ContainerFlagsIsThisContainer != 0 {
+		b.thisContainer = node
+	}
+	if containerFlags&binder.ContainerFlagsIsControlFlowContainer != 0 {
+		saveCurrentFlow := b.currentFlow
+		saveBreakTarget := b.currentBreakTarget
+		saveContinueTarget := b.currentContinueTarget
+		saveReturnTarget := b.currentReturnTarget
+		saveExceptionTarget := b.currentExceptionTarget
+		saveActiveLabelList := b.activeLabelList
+		saveHasExplicitReturn := b.hasExplicitReturn
+		saveSeenThisKeyword := b.seenThisKeyword
+		isImmediatelyInvoked := (containerFlags&binder.ContainerFlagsIsFunctionExpression != 0 &&
+			!b.hasSyntacticModifier(node, ast.ModifierFlagsAsync) &&
+			!b.isGeneratorFunctionExpression(node) &&
+			b.getImmediatelyInvokedFunctionExpression(node) != 0) || b.a.Kind(node) == ast.KindClassStaticBlockDeclaration
+		// A non-async, non-generator IIFE is considered part of the containing control flow. Return statements behave
+		// similarly to break statements that exit to a label just past the statement body.
+		if !isImmediatelyInvoked {
+			flowStart := b.fa.newFlowNode(ast.FlowFlagsStart)
+			b.currentFlow = flowStart
+			if containerFlags&(binder.ContainerFlagsIsFunctionExpression|binder.ContainerFlagsIsObjectLiteralOrClassExpressionMethodOrAccessor) != 0 {
+				b.fa.Flows[flowStart].Node = node
+			}
+		}
+		// We create a return control flow graph for IIFEs and constructors. For constructors
+		// we use the return control flow graph in strict property initialization checks.
+		if isImmediatelyInvoked || b.a.Kind(node) == ast.KindConstructor {
+			b.currentReturnTarget = b.fa.newFlowNode(ast.FlowFlagsBranchLabel)
+		} else {
+			b.currentReturnTarget = 0
+		}
+		b.currentExceptionTarget = 0
+		b.currentBreakTarget = 0
+		b.currentContinueTarget = 0
+		b.activeLabelList = nil
+		b.hasExplicitReturn = false
+		b.seenThisKeyword = false
+		b.bindChildren(node)
+		// Reset flags (for incremental scenarios)
+		b.a.Headers[node].Flags &^= ast.NodeFlagsReachabilityAndEmitFlags | ast.NodeFlagsContainsThis
+		if b.fa.Flows[b.currentFlow].Flags&ast.FlowFlagsUnreachable == 0 && containerFlags&binder.ContainerFlagsIsFunctionLike != 0 {
+			if body, _, ok := b.bodyAndAsteriskOf(node); ok && b.nodeIsPresent(body) {
+				b.a.Headers[node].Flags |= ast.NodeFlagsHasImplicitReturn
+				if b.hasExplicitReturn {
+					b.a.Headers[node].Flags |= ast.NodeFlagsHasExplicitReturn
+				}
+				b.fa.EndFlow[node] = b.currentFlow
+			}
+		}
+		if b.seenThisKeyword {
+			b.a.Headers[node].Flags |= ast.NodeFlagsContainsThis
+		}
+		if b.a.Kind(node) == ast.KindSourceFile {
+			b.a.Headers[node].Flags |= b.emitFlags
+			b.fa.EndFlow[node] = b.currentFlow
+		}
+		if b.currentReturnTarget != 0 {
+			b.fa.addAntecedent(b.currentReturnTarget, b.currentFlow)
+			b.currentFlow = b.finishFlowLabel(b.currentReturnTarget)
+			if b.a.Kind(node) == ast.KindConstructor || b.a.Kind(node) == ast.KindClassStaticBlockDeclaration {
+				b.setReturnFlowNode(node, b.currentFlow)
+			}
+		}
+		if !isImmediatelyInvoked {
+			b.currentFlow = saveCurrentFlow
+		}
+		b.currentBreakTarget = saveBreakTarget
+		b.currentContinueTarget = saveContinueTarget
+		b.currentReturnTarget = saveReturnTarget
+		b.currentExceptionTarget = saveExceptionTarget
+		b.activeLabelList = saveActiveLabelList
+		b.hasExplicitReturn = saveHasExplicitReturn
+		if containerFlags&binder.ContainerFlagsPropagatesThisKeyword != 0 {
+			b.seenThisKeyword = saveSeenThisKeyword || b.seenThisKeyword
+		} else {
+			b.seenThisKeyword = saveSeenThisKeyword
+		}
+	} else if containerFlags&binder.ContainerFlagsIsInterface != 0 {
+		saveSeenThisKeyword := b.seenThisKeyword
+		b.seenThisKeyword = false
+		b.bindChildren(node)
+		if b.seenThisKeyword {
+			b.a.Headers[node].Flags |= ast.NodeFlagsContainsThis
+		} else {
+			b.a.Headers[node].Flags &^= ast.NodeFlagsContainsThis
+		}
+		b.seenThisKeyword = saveSeenThisKeyword
+	} else {
+		b.bindChildren(node)
+	}
 	if b.a.Kind(node) == ast.KindSourceFile && b.a.Flags(node)&ast.NodeFlagsJavaScriptFile != 0 {
 		// Binding of top-level JSTypeAliasDeclaration nodes is deferred to ensure CommonJS module
 		// indicators, if any, are processed first.
@@ -463,6 +614,7 @@ func (b *Binder) bindContainer(node NodeIndex, containerFlags binder.ContainerFl
 		b.bindCommonJSTypeExports(b.symbolOf(node))
 	}
 	b.container = saveContainer
+	b.thisContainer = saveThisContainer
 	b.blockScopeContainer = savedBlockScopeContainer
 }
 
@@ -479,19 +631,6 @@ func (b *Binder) bindCommonJSTypeExports(moduleSymbol SymbolIndex) {
 				b.sa.Symbols[exportEquals].Flags |= ast.SymbolFlagsNamespaceModule
 			}
 		}
-	}
-}
-
-func (b *Binder) bindChildren(node NodeIndex) {
-	switch b.a.Kind(node) {
-	case ast.KindSourceFile:
-		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsSourceFile(node).Statements))
-	case ast.KindBlock:
-		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsBlock(node).Statements))
-	case ast.KindModuleBlock:
-		b.bindEachStatementFunctionsFirst(b.a.ListNodes(b.a.AsModuleBlock(node).Statements))
-	default:
-		b.a.ForEachChild(node, func(child NodeIndex) bool { return b.bind(child) })
 	}
 }
 
@@ -520,8 +659,12 @@ func (b *Binder) getContainerFlags(node NodeIndex) binder.ContainerFlags {
 		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsHasLocals
 	case ast.KindSourceFile:
 		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals
-	case ast.KindGetAccessor, ast.KindSetAccessor, ast.KindMethodDeclaration, ast.KindConstructor, ast.KindFunctionDeclaration,
-		ast.KindClassStaticBlockDeclaration:
+	case ast.KindGetAccessor, ast.KindSetAccessor, ast.KindMethodDeclaration:
+		if b.isObjectLiteralOrClassExpressionMethodOrAccessor(node) {
+			return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsObjectLiteralOrClassExpressionMethodOrAccessor | binder.ContainerFlagsIsThisContainer
+		}
+		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsThisContainer
+	case ast.KindConstructor, ast.KindFunctionDeclaration, ast.KindClassStaticBlockDeclaration:
 		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsIsThisContainer
 	case ast.KindMethodSignature, ast.KindCallSignature, ast.KindFunctionType, ast.KindConstructSignature, ast.KindConstructorType:
 		return binder.ContainerFlagsIsContainer | binder.ContainerFlagsIsControlFlowContainer | binder.ContainerFlagsHasLocals | binder.ContainerFlagsIsFunctionLike | binder.ContainerFlagsPropagatesThisKeyword
@@ -544,9 +687,6 @@ func (b *Binder) getContainerFlags(node NodeIndex) binder.ContainerFlags {
 		}
 		return binder.ContainerFlagsIsBlockScopedContainer | binder.ContainerFlagsHasLocals
 	}
-	// Note: GetAccessor/SetAccessor/MethodDeclaration in object literals or
-	// class expressions get extra flags in the original; the difference only
-	// affects flow, which is not ported.
 	return binder.ContainerFlagsNone
 }
 
@@ -668,6 +808,24 @@ func (b *Binder) modifiersOf(node NodeIndex) ListIndex {
 		return b.a.AsExportDeclaration(node).Modifiers
 	case ast.KindExportAssignment:
 		return b.a.AsExportAssignment(node).Modifiers
+	case ast.KindFunctionExpression:
+		return b.a.AsFunctionExpression(node).Modifiers
+	case ast.KindArrowFunction:
+		return b.a.AsArrowFunction(node).Modifiers
+	case ast.KindMethodDeclaration:
+		return b.a.AsMethodDeclaration(node).Modifiers
+	case ast.KindGetAccessor:
+		return b.a.AsGetAccessorDeclaration(node).Modifiers
+	case ast.KindSetAccessor:
+		return b.a.AsSetAccessorDeclaration(node).Modifiers
+	case ast.KindConstructor:
+		return b.a.AsConstructorDeclaration(node).Modifiers
+	case ast.KindPropertyDeclaration:
+		return b.a.AsPropertyDeclaration(node).Modifiers
+	case ast.KindClassStaticBlockDeclaration:
+		return b.a.AsClassStaticBlockDeclaration(node).Modifiers
+	case ast.KindParameter:
+		return b.a.AsParameterDeclaration(node).Modifiers
 	}
 	return 0
 }

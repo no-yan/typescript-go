@@ -230,6 +230,11 @@ func TestPayloadsArePointerFree(t *testing.T) {
 	// The header must be pointer-free too.
 	check(t, reflect.TypeOf(NodeHeader{}), "NodeHeader")
 	check(t, reflect.TypeOf(List{}), "List")
+	// Flow slabs must stay pointer-free too.
+	check(t, reflect.TypeOf(FlowData{}), "FlowData")
+	check(t, reflect.TypeOf(flowListEntry{}), "flowListEntry")
+	check(t, reflect.TypeOf(flowSwitchData{}), "flowSwitchData")
+	check(t, reflect.TypeOf(flowReduceData{}), "flowReduceData")
 	// Symbol arena records (design doc §7) must stay pointer-free as well.
 	check(t, reflect.TypeOf(SymbolData{}), "SymbolData")
 	check(t, reflect.TypeOf(declLink{}), "declLink")

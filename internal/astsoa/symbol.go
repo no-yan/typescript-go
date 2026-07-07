@@ -45,6 +45,9 @@ type SymbolArena struct {
 	NodeSymbols      []SymbolIndex            // DeclarationData().Symbol, dense by NodeIndex
 	NodeLocalSymbols []SymbolIndex            // ExportableData().LocalSymbol, dense by NodeIndex
 	Locals           map[NodeIndex]TableIndex // LocalsContainerData().Locals (int→int: noscan)
+
+	// Flow is the control flow graph built alongside the symbol tables.
+	Flow *FlowArena
 }
 
 func newSymbolArena(nodeCount int) *SymbolArena {
@@ -55,6 +58,7 @@ func newSymbolArena(nodeCount int) *SymbolArena {
 		NodeSymbols:      make([]SymbolIndex, nodeCount),
 		NodeLocalSymbols: make([]SymbolIndex, nodeCount),
 		Locals:           make(map[NodeIndex]TableIndex),
+		Flow:             newFlowArena(nodeCount),
 	}
 }
 
@@ -125,20 +129,41 @@ type BindOptions struct {
 	IsDeclarationFile bool
 }
 
-// Binder is the arena port of the declaration layer of internal/binder. It
-// is transient scaffolding: the durable result is the SymbolArena.
-// Out of scope (TODO for later stages): control-flow graph construction,
-// strict-mode checks, bind diagnostics, JS assignment declarations
-// (module.exports/expando/this-property), JSDoc @typedef binding, and
+// Binder is the arena port of the declaration and control-flow layers of
+// internal/binder. It is transient scaffolding: the durable results are the
+// SymbolArena and its FlowArena.
+// Out of scope (TODO for later stages): strict-mode checks, bind
+// diagnostics, JS assignment declarations (module.exports/expando/
+// this-property), class/interface member symbols, and
 // classifiableNames/PatternAmbientModules bookkeeping.
 type Binder struct {
-	a    *Arena
-	sa   *SymbolArena
-	root NodeIndex
-	opts BindOptions
+	a        *Arena
+	sa       *SymbolArena
+	fa       *FlowArena
+	root     NodeIndex
+	opts     BindOptions
+	bindFunc Visitor
 
 	container           NodeIndex
+	thisContainer       NodeIndex
 	blockScopeContainer NodeIndex
+
+	unreachableFlow        FlowIndex
+	currentFlow            FlowIndex
+	currentBreakTarget     FlowIndex
+	currentContinueTarget  FlowIndex
+	currentReturnTarget    FlowIndex
+	currentTrueTarget      FlowIndex
+	currentFalseTarget     FlowIndex
+	currentExceptionTarget FlowIndex
+	preSwitchCaseFlow      FlowIndex
+	activeLabelList        *activeLabel
+	emitFlags              ast.NodeFlags
+	seenThisKeyword        bool
+	hasExplicitReturn      bool
+	hasFlowEffects         bool
+	inAssignmentPattern    bool
+	seenParseError         bool
 
 	notConstEnumOnlyModules map[SymbolIndex]bool
 
@@ -149,14 +174,17 @@ type Binder struct {
 	nameExportStar   StrIndex
 	nameGlobal       StrIndex
 	namePrototype    StrIndex
+	nameFunction     StrIndex
 }
 
 // BindArena binds a converted SourceFile arena and returns the populated
-// SymbolArena.
+// SymbolArena (including its FlowArena).
 func BindArena(a *Arena, opts BindOptions) *SymbolArena {
+	sa := newSymbolArena(len(a.Headers))
 	b := &Binder{
 		a:                       a,
-		sa:                      newSymbolArena(len(a.Headers)),
+		sa:                      sa,
+		fa:                      sa.Flow,
 		root:                    1,
 		opts:                    opts,
 		notConstEnumOnlyModules: make(map[SymbolIndex]bool),
@@ -166,7 +194,10 @@ func BindArena(a *Arena, opts BindOptions) *SymbolArena {
 		nameExportStar:          a.Intern(ast.InternalSymbolNameExportStar),
 		nameGlobal:              a.Intern(ast.InternalSymbolNameGlobal),
 		namePrototype:           a.Intern("prototype"),
+		nameFunction:            a.Intern(ast.InternalSymbolNameFunction),
 	}
+	b.bindFunc = b.bind
+	b.unreachableFlow = b.fa.newFlowNode(ast.FlowFlagsUnreachable)
 	b.bind(b.root)
 	return b.sa
 }
