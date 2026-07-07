@@ -31,9 +31,12 @@ type NodeHeader struct {
 }
 
 // List is a flattened NodeList: a Loc plus a span in Arena.Children.
+// ModifierFlags carries the precomputed flags for modifier lists and is
+// zero for ordinary lists.
 type List struct {
-	Loc          core.TextRange
-	Start, Count uint32
+	Loc           core.TextRange
+	Start, Count  uint32
+	ModifierFlags ast.ModifierFlags
 }
 
 // Visitor visits node indices; returning true stops the walk (same contract
@@ -85,6 +88,15 @@ func (a *Arena) ListNodes(li ListIndex) []NodeIndex {
 
 // ListLoc returns a list's source range.
 func (a *Arena) ListLoc(li ListIndex) core.TextRange { return a.Lists[li].Loc }
+
+// ListModifierFlags returns the precomputed flags of a modifier list
+// (ModifierFlagsNone for the nil list and for ordinary node lists).
+func (a *Arena) ListModifierFlags(li ListIndex) ast.ModifierFlags {
+	if li == 0 {
+		return ast.ModifierFlagsNone
+	}
+	return a.Lists[li].ModifierFlags
+}
 
 // ── Conversion from the existing AST ──────────────────────────────────────
 
@@ -163,7 +175,9 @@ func (b *builder) modifiers(m *ast.ModifierList) ListIndex {
 	if m == nil {
 		return 0
 	}
-	return b.nodes(m.Nodes, m.Loc)
+	li := b.nodes(m.Nodes, m.Loc)
+	b.a.Lists[li].ModifierFlags = m.ModifierFlags
+	return li
 }
 
 func (b *builder) rawNodes(nodes []*ast.Node) ListIndex {

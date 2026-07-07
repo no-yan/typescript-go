@@ -53,6 +53,9 @@ func fcModifiers(a *Arena, what string, got ListIndex, want *ast.ModifierList, i
 		}
 		return
 	}
+	if a.ListModifierFlags(got) != want.ModifierFlags {
+		report(fmt.Sprintf("%s: modifier flags %v, want %v", what, a.ListModifierFlags(got), want.ModifierFlags))
+	}
 	fcList(a, what, got, &want.NodeList, idx, report)
 }
 
