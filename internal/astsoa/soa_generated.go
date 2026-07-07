@@ -1963,6 +1963,1430 @@ func (a *Arena) ForEachChild(i NodeIndex, v Visitor) bool {
 	return false
 }
 
+// AsArrayLiteralExpression returns node i's payload; i must be one of: ArrayLiteralExpression.
+func (a *Arena) AsArrayLiteralExpression(i NodeIndex) *ArrayLiteralExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindArrayLiteralExpression {
+		panic("AsArrayLiteralExpression called on " + k.String())
+	}
+	return &a.pArrayLiteralExpression[a.Headers[i].Payload]
+}
+
+// AsArrayTypeNode returns node i's payload; i must be one of: ArrayType.
+func (a *Arena) AsArrayTypeNode(i NodeIndex) *ArrayTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindArrayType {
+		panic("AsArrayTypeNode called on " + k.String())
+	}
+	return &a.pArrayTypeNode[a.Headers[i].Payload]
+}
+
+// AsArrowFunction returns node i's payload; i must be one of: ArrowFunction.
+func (a *Arena) AsArrowFunction(i NodeIndex) *ArrowFunctionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindArrowFunction {
+		panic("AsArrowFunction called on " + k.String())
+	}
+	return &a.pArrowFunction[a.Headers[i].Payload]
+}
+
+// AsAsExpression returns node i's payload; i must be one of: AsExpression.
+func (a *Arena) AsAsExpression(i NodeIndex) *AsExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindAsExpression {
+		panic("AsAsExpression called on " + k.String())
+	}
+	return &a.pAsExpression[a.Headers[i].Payload]
+}
+
+// AsAwaitExpression returns node i's payload; i must be one of: AwaitExpression.
+func (a *Arena) AsAwaitExpression(i NodeIndex) *AwaitExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindAwaitExpression {
+		panic("AsAwaitExpression called on " + k.String())
+	}
+	return &a.pAwaitExpression[a.Headers[i].Payload]
+}
+
+// AsBigIntLiteral returns node i's payload; i must be one of: BigIntLiteral.
+func (a *Arena) AsBigIntLiteral(i NodeIndex) *BigIntLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindBigIntLiteral {
+		panic("AsBigIntLiteral called on " + k.String())
+	}
+	return &a.pBigIntLiteral[a.Headers[i].Payload]
+}
+
+// AsBinaryExpression returns node i's payload; i must be one of: BinaryExpression.
+func (a *Arena) AsBinaryExpression(i NodeIndex) *BinaryExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindBinaryExpression {
+		panic("AsBinaryExpression called on " + k.String())
+	}
+	return &a.pBinaryExpression[a.Headers[i].Payload]
+}
+
+// AsBindingElement returns node i's payload; i must be one of: BindingElement.
+func (a *Arena) AsBindingElement(i NodeIndex) *BindingElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindBindingElement {
+		panic("AsBindingElement called on " + k.String())
+	}
+	return &a.pBindingElement[a.Headers[i].Payload]
+}
+
+// AsBindingPattern returns node i's payload; i must be one of: ObjectBindingPattern, ArrayBindingPattern.
+func (a *Arena) AsBindingPattern(i NodeIndex) *BindingPatternSoa {
+	if k := a.Headers[i].Kind; k != ast.KindObjectBindingPattern && k != ast.KindArrayBindingPattern {
+		panic("AsBindingPattern called on " + k.String())
+	}
+	return &a.pBindingPattern[a.Headers[i].Payload]
+}
+
+// AsBlock returns node i's payload; i must be one of: Block.
+func (a *Arena) AsBlock(i NodeIndex) *BlockSoa {
+	if k := a.Headers[i].Kind; k != ast.KindBlock {
+		panic("AsBlock called on " + k.String())
+	}
+	return &a.pBlock[a.Headers[i].Payload]
+}
+
+// AsBreakStatement returns node i's payload; i must be one of: BreakStatement.
+func (a *Arena) AsBreakStatement(i NodeIndex) *BreakStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindBreakStatement {
+		panic("AsBreakStatement called on " + k.String())
+	}
+	return &a.pBreakStatement[a.Headers[i].Payload]
+}
+
+// AsCallExpression returns node i's payload; i must be one of: CallExpression.
+func (a *Arena) AsCallExpression(i NodeIndex) *CallExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindCallExpression {
+		panic("AsCallExpression called on " + k.String())
+	}
+	return &a.pCallExpression[a.Headers[i].Payload]
+}
+
+// AsCallSignatureDeclaration returns node i's payload; i must be one of: CallSignature.
+func (a *Arena) AsCallSignatureDeclaration(i NodeIndex) *CallSignatureDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindCallSignature {
+		panic("AsCallSignatureDeclaration called on " + k.String())
+	}
+	return &a.pCallSignatureDeclaration[a.Headers[i].Payload]
+}
+
+// AsCaseBlock returns node i's payload; i must be one of: CaseBlock.
+func (a *Arena) AsCaseBlock(i NodeIndex) *CaseBlockSoa {
+	if k := a.Headers[i].Kind; k != ast.KindCaseBlock {
+		panic("AsCaseBlock called on " + k.String())
+	}
+	return &a.pCaseBlock[a.Headers[i].Payload]
+}
+
+// AsCaseOrDefaultClause returns node i's payload; i must be one of: CaseClause, DefaultClause.
+func (a *Arena) AsCaseOrDefaultClause(i NodeIndex) *CaseOrDefaultClauseSoa {
+	if k := a.Headers[i].Kind; k != ast.KindCaseClause && k != ast.KindDefaultClause {
+		panic("AsCaseOrDefaultClause called on " + k.String())
+	}
+	return &a.pCaseOrDefaultClause[a.Headers[i].Payload]
+}
+
+// AsCatchClause returns node i's payload; i must be one of: CatchClause.
+func (a *Arena) AsCatchClause(i NodeIndex) *CatchClauseSoa {
+	if k := a.Headers[i].Kind; k != ast.KindCatchClause {
+		panic("AsCatchClause called on " + k.String())
+	}
+	return &a.pCatchClause[a.Headers[i].Payload]
+}
+
+// AsClassDeclaration returns node i's payload; i must be one of: ClassDeclaration.
+func (a *Arena) AsClassDeclaration(i NodeIndex) *ClassDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindClassDeclaration {
+		panic("AsClassDeclaration called on " + k.String())
+	}
+	return &a.pClassDeclaration[a.Headers[i].Payload]
+}
+
+// AsClassExpression returns node i's payload; i must be one of: ClassExpression.
+func (a *Arena) AsClassExpression(i NodeIndex) *ClassExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindClassExpression {
+		panic("AsClassExpression called on " + k.String())
+	}
+	return &a.pClassExpression[a.Headers[i].Payload]
+}
+
+// AsClassStaticBlockDeclaration returns node i's payload; i must be one of: ClassStaticBlockDeclaration.
+func (a *Arena) AsClassStaticBlockDeclaration(i NodeIndex) *ClassStaticBlockDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindClassStaticBlockDeclaration {
+		panic("AsClassStaticBlockDeclaration called on " + k.String())
+	}
+	return &a.pClassStaticBlockDeclaration[a.Headers[i].Payload]
+}
+
+// AsComputedPropertyName returns node i's payload; i must be one of: ComputedPropertyName.
+func (a *Arena) AsComputedPropertyName(i NodeIndex) *ComputedPropertyNameSoa {
+	if k := a.Headers[i].Kind; k != ast.KindComputedPropertyName {
+		panic("AsComputedPropertyName called on " + k.String())
+	}
+	return &a.pComputedPropertyName[a.Headers[i].Payload]
+}
+
+// AsConditionalExpression returns node i's payload; i must be one of: ConditionalExpression.
+func (a *Arena) AsConditionalExpression(i NodeIndex) *ConditionalExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindConditionalExpression {
+		panic("AsConditionalExpression called on " + k.String())
+	}
+	return &a.pConditionalExpression[a.Headers[i].Payload]
+}
+
+// AsConditionalTypeNode returns node i's payload; i must be one of: ConditionalType.
+func (a *Arena) AsConditionalTypeNode(i NodeIndex) *ConditionalTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindConditionalType {
+		panic("AsConditionalTypeNode called on " + k.String())
+	}
+	return &a.pConditionalTypeNode[a.Headers[i].Payload]
+}
+
+// AsConstructSignatureDeclaration returns node i's payload; i must be one of: ConstructSignature.
+func (a *Arena) AsConstructSignatureDeclaration(i NodeIndex) *ConstructSignatureDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindConstructSignature {
+		panic("AsConstructSignatureDeclaration called on " + k.String())
+	}
+	return &a.pConstructSignatureDeclaration[a.Headers[i].Payload]
+}
+
+// AsConstructorDeclaration returns node i's payload; i must be one of: Constructor.
+func (a *Arena) AsConstructorDeclaration(i NodeIndex) *ConstructorDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindConstructor {
+		panic("AsConstructorDeclaration called on " + k.String())
+	}
+	return &a.pConstructorDeclaration[a.Headers[i].Payload]
+}
+
+// AsConstructorTypeNode returns node i's payload; i must be one of: ConstructorType.
+func (a *Arena) AsConstructorTypeNode(i NodeIndex) *ConstructorTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindConstructorType {
+		panic("AsConstructorTypeNode called on " + k.String())
+	}
+	return &a.pConstructorTypeNode[a.Headers[i].Payload]
+}
+
+// AsContinueStatement returns node i's payload; i must be one of: ContinueStatement.
+func (a *Arena) AsContinueStatement(i NodeIndex) *ContinueStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindContinueStatement {
+		panic("AsContinueStatement called on " + k.String())
+	}
+	return &a.pContinueStatement[a.Headers[i].Payload]
+}
+
+// AsDecorator returns node i's payload; i must be one of: Decorator.
+func (a *Arena) AsDecorator(i NodeIndex) *DecoratorSoa {
+	if k := a.Headers[i].Kind; k != ast.KindDecorator {
+		panic("AsDecorator called on " + k.String())
+	}
+	return &a.pDecorator[a.Headers[i].Payload]
+}
+
+// AsDeleteExpression returns node i's payload; i must be one of: DeleteExpression.
+func (a *Arena) AsDeleteExpression(i NodeIndex) *DeleteExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindDeleteExpression {
+		panic("AsDeleteExpression called on " + k.String())
+	}
+	return &a.pDeleteExpression[a.Headers[i].Payload]
+}
+
+// AsDoStatement returns node i's payload; i must be one of: DoStatement.
+func (a *Arena) AsDoStatement(i NodeIndex) *DoStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindDoStatement {
+		panic("AsDoStatement called on " + k.String())
+	}
+	return &a.pDoStatement[a.Headers[i].Payload]
+}
+
+// AsElementAccessExpression returns node i's payload; i must be one of: ElementAccessExpression.
+func (a *Arena) AsElementAccessExpression(i NodeIndex) *ElementAccessExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindElementAccessExpression {
+		panic("AsElementAccessExpression called on " + k.String())
+	}
+	return &a.pElementAccessExpression[a.Headers[i].Payload]
+}
+
+// AsEnumDeclaration returns node i's payload; i must be one of: EnumDeclaration.
+func (a *Arena) AsEnumDeclaration(i NodeIndex) *EnumDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindEnumDeclaration {
+		panic("AsEnumDeclaration called on " + k.String())
+	}
+	return &a.pEnumDeclaration[a.Headers[i].Payload]
+}
+
+// AsEnumMember returns node i's payload; i must be one of: EnumMember.
+func (a *Arena) AsEnumMember(i NodeIndex) *EnumMemberSoa {
+	if k := a.Headers[i].Kind; k != ast.KindEnumMember {
+		panic("AsEnumMember called on " + k.String())
+	}
+	return &a.pEnumMember[a.Headers[i].Payload]
+}
+
+// AsExportAssignment returns node i's payload; i must be one of: ExportAssignment.
+func (a *Arena) AsExportAssignment(i NodeIndex) *ExportAssignmentSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExportAssignment {
+		panic("AsExportAssignment called on " + k.String())
+	}
+	return &a.pExportAssignment[a.Headers[i].Payload]
+}
+
+// AsExportDeclaration returns node i's payload; i must be one of: ExportDeclaration.
+func (a *Arena) AsExportDeclaration(i NodeIndex) *ExportDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExportDeclaration {
+		panic("AsExportDeclaration called on " + k.String())
+	}
+	return &a.pExportDeclaration[a.Headers[i].Payload]
+}
+
+// AsExportSpecifier returns node i's payload; i must be one of: ExportSpecifier.
+func (a *Arena) AsExportSpecifier(i NodeIndex) *ExportSpecifierSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExportSpecifier {
+		panic("AsExportSpecifier called on " + k.String())
+	}
+	return &a.pExportSpecifier[a.Headers[i].Payload]
+}
+
+// AsExpressionStatement returns node i's payload; i must be one of: ExpressionStatement.
+func (a *Arena) AsExpressionStatement(i NodeIndex) *ExpressionStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExpressionStatement {
+		panic("AsExpressionStatement called on " + k.String())
+	}
+	return &a.pExpressionStatement[a.Headers[i].Payload]
+}
+
+// AsExpressionWithTypeArguments returns node i's payload; i must be one of: ExpressionWithTypeArguments.
+func (a *Arena) AsExpressionWithTypeArguments(i NodeIndex) *ExpressionWithTypeArgumentsSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExpressionWithTypeArguments {
+		panic("AsExpressionWithTypeArguments called on " + k.String())
+	}
+	return &a.pExpressionWithTypeArguments[a.Headers[i].Payload]
+}
+
+// AsExternalModuleReference returns node i's payload; i must be one of: ExternalModuleReference.
+func (a *Arena) AsExternalModuleReference(i NodeIndex) *ExternalModuleReferenceSoa {
+	if k := a.Headers[i].Kind; k != ast.KindExternalModuleReference {
+		panic("AsExternalModuleReference called on " + k.String())
+	}
+	return &a.pExternalModuleReference[a.Headers[i].Payload]
+}
+
+// AsForInOrOfStatement returns node i's payload; i must be one of: ForInStatement, ForOfStatement.
+func (a *Arena) AsForInOrOfStatement(i NodeIndex) *ForInOrOfStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindForInStatement && k != ast.KindForOfStatement {
+		panic("AsForInOrOfStatement called on " + k.String())
+	}
+	return &a.pForInOrOfStatement[a.Headers[i].Payload]
+}
+
+// AsForStatement returns node i's payload; i must be one of: ForStatement.
+func (a *Arena) AsForStatement(i NodeIndex) *ForStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindForStatement {
+		panic("AsForStatement called on " + k.String())
+	}
+	return &a.pForStatement[a.Headers[i].Payload]
+}
+
+// AsFunctionDeclaration returns node i's payload; i must be one of: FunctionDeclaration.
+func (a *Arena) AsFunctionDeclaration(i NodeIndex) *FunctionDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindFunctionDeclaration {
+		panic("AsFunctionDeclaration called on " + k.String())
+	}
+	return &a.pFunctionDeclaration[a.Headers[i].Payload]
+}
+
+// AsFunctionExpression returns node i's payload; i must be one of: FunctionExpression.
+func (a *Arena) AsFunctionExpression(i NodeIndex) *FunctionExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindFunctionExpression {
+		panic("AsFunctionExpression called on " + k.String())
+	}
+	return &a.pFunctionExpression[a.Headers[i].Payload]
+}
+
+// AsFunctionTypeNode returns node i's payload; i must be one of: FunctionType.
+func (a *Arena) AsFunctionTypeNode(i NodeIndex) *FunctionTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindFunctionType {
+		panic("AsFunctionTypeNode called on " + k.String())
+	}
+	return &a.pFunctionTypeNode[a.Headers[i].Payload]
+}
+
+// AsGetAccessorDeclaration returns node i's payload; i must be one of: GetAccessor.
+func (a *Arena) AsGetAccessorDeclaration(i NodeIndex) *GetAccessorDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindGetAccessor {
+		panic("AsGetAccessorDeclaration called on " + k.String())
+	}
+	return &a.pGetAccessorDeclaration[a.Headers[i].Payload]
+}
+
+// AsHeritageClause returns node i's payload; i must be one of: HeritageClause.
+func (a *Arena) AsHeritageClause(i NodeIndex) *HeritageClauseSoa {
+	if k := a.Headers[i].Kind; k != ast.KindHeritageClause {
+		panic("AsHeritageClause called on " + k.String())
+	}
+	return &a.pHeritageClause[a.Headers[i].Payload]
+}
+
+// AsIdentifier returns node i's payload; i must be one of: Identifier.
+func (a *Arena) AsIdentifier(i NodeIndex) *IdentifierSoa {
+	if k := a.Headers[i].Kind; k != ast.KindIdentifier {
+		panic("AsIdentifier called on " + k.String())
+	}
+	return &a.pIdentifier[a.Headers[i].Payload]
+}
+
+// AsIfStatement returns node i's payload; i must be one of: IfStatement.
+func (a *Arena) AsIfStatement(i NodeIndex) *IfStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindIfStatement {
+		panic("AsIfStatement called on " + k.String())
+	}
+	return &a.pIfStatement[a.Headers[i].Payload]
+}
+
+// AsImportAttribute returns node i's payload; i must be one of: ImportAttribute.
+func (a *Arena) AsImportAttribute(i NodeIndex) *ImportAttributeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportAttribute {
+		panic("AsImportAttribute called on " + k.String())
+	}
+	return &a.pImportAttribute[a.Headers[i].Payload]
+}
+
+// AsImportAttributes returns node i's payload; i must be one of: ImportAttributes.
+func (a *Arena) AsImportAttributes(i NodeIndex) *ImportAttributesSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportAttributes {
+		panic("AsImportAttributes called on " + k.String())
+	}
+	return &a.pImportAttributes[a.Headers[i].Payload]
+}
+
+// AsImportClause returns node i's payload; i must be one of: ImportClause.
+func (a *Arena) AsImportClause(i NodeIndex) *ImportClauseSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportClause {
+		panic("AsImportClause called on " + k.String())
+	}
+	return &a.pImportClause[a.Headers[i].Payload]
+}
+
+// AsImportDeclaration returns node i's payload; i must be one of: ImportDeclaration, JSImportDeclaration.
+func (a *Arena) AsImportDeclaration(i NodeIndex) *ImportDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportDeclaration && k != ast.KindJSImportDeclaration {
+		panic("AsImportDeclaration called on " + k.String())
+	}
+	return &a.pImportDeclaration[a.Headers[i].Payload]
+}
+
+// AsImportEqualsDeclaration returns node i's payload; i must be one of: ImportEqualsDeclaration.
+func (a *Arena) AsImportEqualsDeclaration(i NodeIndex) *ImportEqualsDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportEqualsDeclaration {
+		panic("AsImportEqualsDeclaration called on " + k.String())
+	}
+	return &a.pImportEqualsDeclaration[a.Headers[i].Payload]
+}
+
+// AsImportSpecifier returns node i's payload; i must be one of: ImportSpecifier.
+func (a *Arena) AsImportSpecifier(i NodeIndex) *ImportSpecifierSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportSpecifier {
+		panic("AsImportSpecifier called on " + k.String())
+	}
+	return &a.pImportSpecifier[a.Headers[i].Payload]
+}
+
+// AsImportTypeNode returns node i's payload; i must be one of: ImportType.
+func (a *Arena) AsImportTypeNode(i NodeIndex) *ImportTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindImportType {
+		panic("AsImportTypeNode called on " + k.String())
+	}
+	return &a.pImportTypeNode[a.Headers[i].Payload]
+}
+
+// AsIndexSignatureDeclaration returns node i's payload; i must be one of: IndexSignature.
+func (a *Arena) AsIndexSignatureDeclaration(i NodeIndex) *IndexSignatureDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindIndexSignature {
+		panic("AsIndexSignatureDeclaration called on " + k.String())
+	}
+	return &a.pIndexSignatureDeclaration[a.Headers[i].Payload]
+}
+
+// AsIndexedAccessTypeNode returns node i's payload; i must be one of: IndexedAccessType.
+func (a *Arena) AsIndexedAccessTypeNode(i NodeIndex) *IndexedAccessTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindIndexedAccessType {
+		panic("AsIndexedAccessTypeNode called on " + k.String())
+	}
+	return &a.pIndexedAccessTypeNode[a.Headers[i].Payload]
+}
+
+// AsInferTypeNode returns node i's payload; i must be one of: InferType.
+func (a *Arena) AsInferTypeNode(i NodeIndex) *InferTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindInferType {
+		panic("AsInferTypeNode called on " + k.String())
+	}
+	return &a.pInferTypeNode[a.Headers[i].Payload]
+}
+
+// AsInterfaceDeclaration returns node i's payload; i must be one of: InterfaceDeclaration.
+func (a *Arena) AsInterfaceDeclaration(i NodeIndex) *InterfaceDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindInterfaceDeclaration {
+		panic("AsInterfaceDeclaration called on " + k.String())
+	}
+	return &a.pInterfaceDeclaration[a.Headers[i].Payload]
+}
+
+// AsIntersectionTypeNode returns node i's payload; i must be one of: IntersectionType.
+func (a *Arena) AsIntersectionTypeNode(i NodeIndex) *IntersectionTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindIntersectionType {
+		panic("AsIntersectionTypeNode called on " + k.String())
+	}
+	return &a.pIntersectionTypeNode[a.Headers[i].Payload]
+}
+
+// AsJSDoc returns node i's payload; i must be one of: JSDoc.
+func (a *Arena) AsJSDoc(i NodeIndex) *JSDocSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDoc {
+		panic("AsJSDoc called on " + k.String())
+	}
+	return &a.pJSDoc[a.Headers[i].Payload]
+}
+
+// AsJSDocAugmentsTag returns node i's payload; i must be one of: JSDocAugmentsTag.
+func (a *Arena) AsJSDocAugmentsTag(i NodeIndex) *JSDocAugmentsTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocAugmentsTag {
+		panic("AsJSDocAugmentsTag called on " + k.String())
+	}
+	return &a.pJSDocAugmentsTag[a.Headers[i].Payload]
+}
+
+// AsJSDocCallbackTag returns node i's payload; i must be one of: JSDocCallbackTag.
+func (a *Arena) AsJSDocCallbackTag(i NodeIndex) *JSDocCallbackTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocCallbackTag {
+		panic("AsJSDocCallbackTag called on " + k.String())
+	}
+	return &a.pJSDocCallbackTag[a.Headers[i].Payload]
+}
+
+// AsJSDocDeprecatedTag returns node i's payload; i must be one of: JSDocDeprecatedTag.
+func (a *Arena) AsJSDocDeprecatedTag(i NodeIndex) *JSDocDeprecatedTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocDeprecatedTag {
+		panic("AsJSDocDeprecatedTag called on " + k.String())
+	}
+	return &a.pJSDocDeprecatedTag[a.Headers[i].Payload]
+}
+
+// AsJSDocImplementsTag returns node i's payload; i must be one of: JSDocImplementsTag.
+func (a *Arena) AsJSDocImplementsTag(i NodeIndex) *JSDocImplementsTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocImplementsTag {
+		panic("AsJSDocImplementsTag called on " + k.String())
+	}
+	return &a.pJSDocImplementsTag[a.Headers[i].Payload]
+}
+
+// AsJSDocImportTag returns node i's payload; i must be one of: JSDocImportTag.
+func (a *Arena) AsJSDocImportTag(i NodeIndex) *JSDocImportTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocImportTag {
+		panic("AsJSDocImportTag called on " + k.String())
+	}
+	return &a.pJSDocImportTag[a.Headers[i].Payload]
+}
+
+// AsJSDocLink returns node i's payload; i must be one of: JSDocLink.
+func (a *Arena) AsJSDocLink(i NodeIndex) *JSDocLinkSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocLink {
+		panic("AsJSDocLink called on " + k.String())
+	}
+	return &a.pJSDocLink[a.Headers[i].Payload]
+}
+
+// AsJSDocLinkCode returns node i's payload; i must be one of: JSDocLinkCode.
+func (a *Arena) AsJSDocLinkCode(i NodeIndex) *JSDocLinkCodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocLinkCode {
+		panic("AsJSDocLinkCode called on " + k.String())
+	}
+	return &a.pJSDocLinkCode[a.Headers[i].Payload]
+}
+
+// AsJSDocLinkPlain returns node i's payload; i must be one of: JSDocLinkPlain.
+func (a *Arena) AsJSDocLinkPlain(i NodeIndex) *JSDocLinkPlainSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocLinkPlain {
+		panic("AsJSDocLinkPlain called on " + k.String())
+	}
+	return &a.pJSDocLinkPlain[a.Headers[i].Payload]
+}
+
+// AsJSDocNameReference returns node i's payload; i must be one of: JSDocNameReference.
+func (a *Arena) AsJSDocNameReference(i NodeIndex) *JSDocNameReferenceSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocNameReference {
+		panic("AsJSDocNameReference called on " + k.String())
+	}
+	return &a.pJSDocNameReference[a.Headers[i].Payload]
+}
+
+// AsJSDocNonNullableType returns node i's payload; i must be one of: JSDocNonNullableType.
+func (a *Arena) AsJSDocNonNullableType(i NodeIndex) *JSDocNonNullableTypeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocNonNullableType {
+		panic("AsJSDocNonNullableType called on " + k.String())
+	}
+	return &a.pJSDocNonNullableType[a.Headers[i].Payload]
+}
+
+// AsJSDocNullableType returns node i's payload; i must be one of: JSDocNullableType.
+func (a *Arena) AsJSDocNullableType(i NodeIndex) *JSDocNullableTypeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocNullableType {
+		panic("AsJSDocNullableType called on " + k.String())
+	}
+	return &a.pJSDocNullableType[a.Headers[i].Payload]
+}
+
+// AsJSDocOptionalType returns node i's payload; i must be one of: JSDocOptionalType.
+func (a *Arena) AsJSDocOptionalType(i NodeIndex) *JSDocOptionalTypeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocOptionalType {
+		panic("AsJSDocOptionalType called on " + k.String())
+	}
+	return &a.pJSDocOptionalType[a.Headers[i].Payload]
+}
+
+// AsJSDocOverloadTag returns node i's payload; i must be one of: JSDocOverloadTag.
+func (a *Arena) AsJSDocOverloadTag(i NodeIndex) *JSDocOverloadTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocOverloadTag {
+		panic("AsJSDocOverloadTag called on " + k.String())
+	}
+	return &a.pJSDocOverloadTag[a.Headers[i].Payload]
+}
+
+// AsJSDocOverrideTag returns node i's payload; i must be one of: JSDocOverrideTag.
+func (a *Arena) AsJSDocOverrideTag(i NodeIndex) *JSDocOverrideTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocOverrideTag {
+		panic("AsJSDocOverrideTag called on " + k.String())
+	}
+	return &a.pJSDocOverrideTag[a.Headers[i].Payload]
+}
+
+// AsJSDocParameterOrPropertyTag returns node i's payload; i must be one of: JSDocParameterTag, JSDocPropertyTag.
+func (a *Arena) AsJSDocParameterOrPropertyTag(i NodeIndex) *JSDocParameterOrPropertyTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocParameterTag && k != ast.KindJSDocPropertyTag {
+		panic("AsJSDocParameterOrPropertyTag called on " + k.String())
+	}
+	return &a.pJSDocParameterOrPropertyTag[a.Headers[i].Payload]
+}
+
+// AsJSDocPrivateTag returns node i's payload; i must be one of: JSDocPrivateTag.
+func (a *Arena) AsJSDocPrivateTag(i NodeIndex) *JSDocPrivateTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocPrivateTag {
+		panic("AsJSDocPrivateTag called on " + k.String())
+	}
+	return &a.pJSDocPrivateTag[a.Headers[i].Payload]
+}
+
+// AsJSDocProtectedTag returns node i's payload; i must be one of: JSDocProtectedTag.
+func (a *Arena) AsJSDocProtectedTag(i NodeIndex) *JSDocProtectedTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocProtectedTag {
+		panic("AsJSDocProtectedTag called on " + k.String())
+	}
+	return &a.pJSDocProtectedTag[a.Headers[i].Payload]
+}
+
+// AsJSDocPublicTag returns node i's payload; i must be one of: JSDocPublicTag.
+func (a *Arena) AsJSDocPublicTag(i NodeIndex) *JSDocPublicTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocPublicTag {
+		panic("AsJSDocPublicTag called on " + k.String())
+	}
+	return &a.pJSDocPublicTag[a.Headers[i].Payload]
+}
+
+// AsJSDocReadonlyTag returns node i's payload; i must be one of: JSDocReadonlyTag.
+func (a *Arena) AsJSDocReadonlyTag(i NodeIndex) *JSDocReadonlyTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocReadonlyTag {
+		panic("AsJSDocReadonlyTag called on " + k.String())
+	}
+	return &a.pJSDocReadonlyTag[a.Headers[i].Payload]
+}
+
+// AsJSDocReturnTag returns node i's payload; i must be one of: JSDocReturnTag.
+func (a *Arena) AsJSDocReturnTag(i NodeIndex) *JSDocReturnTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocReturnTag {
+		panic("AsJSDocReturnTag called on " + k.String())
+	}
+	return &a.pJSDocReturnTag[a.Headers[i].Payload]
+}
+
+// AsJSDocSatisfiesTag returns node i's payload; i must be one of: JSDocSatisfiesTag.
+func (a *Arena) AsJSDocSatisfiesTag(i NodeIndex) *JSDocSatisfiesTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocSatisfiesTag {
+		panic("AsJSDocSatisfiesTag called on " + k.String())
+	}
+	return &a.pJSDocSatisfiesTag[a.Headers[i].Payload]
+}
+
+// AsJSDocSeeTag returns node i's payload; i must be one of: JSDocSeeTag.
+func (a *Arena) AsJSDocSeeTag(i NodeIndex) *JSDocSeeTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocSeeTag {
+		panic("AsJSDocSeeTag called on " + k.String())
+	}
+	return &a.pJSDocSeeTag[a.Headers[i].Payload]
+}
+
+// AsJSDocSignature returns node i's payload; i must be one of: JSDocSignature.
+func (a *Arena) AsJSDocSignature(i NodeIndex) *JSDocSignatureSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocSignature {
+		panic("AsJSDocSignature called on " + k.String())
+	}
+	return &a.pJSDocSignature[a.Headers[i].Payload]
+}
+
+// AsJSDocTemplateTag returns node i's payload; i must be one of: JSDocTemplateTag.
+func (a *Arena) AsJSDocTemplateTag(i NodeIndex) *JSDocTemplateTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocTemplateTag {
+		panic("AsJSDocTemplateTag called on " + k.String())
+	}
+	return &a.pJSDocTemplateTag[a.Headers[i].Payload]
+}
+
+// AsJSDocThisTag returns node i's payload; i must be one of: JSDocThisTag.
+func (a *Arena) AsJSDocThisTag(i NodeIndex) *JSDocThisTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocThisTag {
+		panic("AsJSDocThisTag called on " + k.String())
+	}
+	return &a.pJSDocThisTag[a.Headers[i].Payload]
+}
+
+// AsJSDocThrowsTag returns node i's payload; i must be one of: JSDocThrowsTag.
+func (a *Arena) AsJSDocThrowsTag(i NodeIndex) *JSDocThrowsTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocThrowsTag {
+		panic("AsJSDocThrowsTag called on " + k.String())
+	}
+	return &a.pJSDocThrowsTag[a.Headers[i].Payload]
+}
+
+// AsJSDocTypeExpression returns node i's payload; i must be one of: JSDocTypeExpression.
+func (a *Arena) AsJSDocTypeExpression(i NodeIndex) *JSDocTypeExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocTypeExpression {
+		panic("AsJSDocTypeExpression called on " + k.String())
+	}
+	return &a.pJSDocTypeExpression[a.Headers[i].Payload]
+}
+
+// AsJSDocTypeLiteral returns node i's payload; i must be one of: JSDocTypeLiteral.
+func (a *Arena) AsJSDocTypeLiteral(i NodeIndex) *JSDocTypeLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocTypeLiteral {
+		panic("AsJSDocTypeLiteral called on " + k.String())
+	}
+	return &a.pJSDocTypeLiteral[a.Headers[i].Payload]
+}
+
+// AsJSDocTypeTag returns node i's payload; i must be one of: JSDocTypeTag.
+func (a *Arena) AsJSDocTypeTag(i NodeIndex) *JSDocTypeTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocTypeTag {
+		panic("AsJSDocTypeTag called on " + k.String())
+	}
+	return &a.pJSDocTypeTag[a.Headers[i].Payload]
+}
+
+// AsJSDocTypedefTag returns node i's payload; i must be one of: JSDocTypedefTag.
+func (a *Arena) AsJSDocTypedefTag(i NodeIndex) *JSDocTypedefTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocTypedefTag {
+		panic("AsJSDocTypedefTag called on " + k.String())
+	}
+	return &a.pJSDocTypedefTag[a.Headers[i].Payload]
+}
+
+// AsJSDocUnknownTag returns node i's payload; i must be one of: JSDocUnknownTag.
+func (a *Arena) AsJSDocUnknownTag(i NodeIndex) *JSDocUnknownTagSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocUnknownTag {
+		panic("AsJSDocUnknownTag called on " + k.String())
+	}
+	return &a.pJSDocUnknownTag[a.Headers[i].Payload]
+}
+
+// AsJSDocVariadicType returns node i's payload; i must be one of: JSDocVariadicType.
+func (a *Arena) AsJSDocVariadicType(i NodeIndex) *JSDocVariadicTypeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJSDocVariadicType {
+		panic("AsJSDocVariadicType called on " + k.String())
+	}
+	return &a.pJSDocVariadicType[a.Headers[i].Payload]
+}
+
+// AsJsxAttribute returns node i's payload; i must be one of: JsxAttribute.
+func (a *Arena) AsJsxAttribute(i NodeIndex) *JsxAttributeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxAttribute {
+		panic("AsJsxAttribute called on " + k.String())
+	}
+	return &a.pJsxAttribute[a.Headers[i].Payload]
+}
+
+// AsJsxAttributes returns node i's payload; i must be one of: JsxAttributes.
+func (a *Arena) AsJsxAttributes(i NodeIndex) *JsxAttributesSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxAttributes {
+		panic("AsJsxAttributes called on " + k.String())
+	}
+	return &a.pJsxAttributes[a.Headers[i].Payload]
+}
+
+// AsJsxClosingElement returns node i's payload; i must be one of: JsxClosingElement.
+func (a *Arena) AsJsxClosingElement(i NodeIndex) *JsxClosingElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxClosingElement {
+		panic("AsJsxClosingElement called on " + k.String())
+	}
+	return &a.pJsxClosingElement[a.Headers[i].Payload]
+}
+
+// AsJsxElement returns node i's payload; i must be one of: JsxElement.
+func (a *Arena) AsJsxElement(i NodeIndex) *JsxElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxElement {
+		panic("AsJsxElement called on " + k.String())
+	}
+	return &a.pJsxElement[a.Headers[i].Payload]
+}
+
+// AsJsxExpression returns node i's payload; i must be one of: JsxExpression.
+func (a *Arena) AsJsxExpression(i NodeIndex) *JsxExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxExpression {
+		panic("AsJsxExpression called on " + k.String())
+	}
+	return &a.pJsxExpression[a.Headers[i].Payload]
+}
+
+// AsJsxFragment returns node i's payload; i must be one of: JsxFragment.
+func (a *Arena) AsJsxFragment(i NodeIndex) *JsxFragmentSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxFragment {
+		panic("AsJsxFragment called on " + k.String())
+	}
+	return &a.pJsxFragment[a.Headers[i].Payload]
+}
+
+// AsJsxNamespacedName returns node i's payload; i must be one of: JsxNamespacedName.
+func (a *Arena) AsJsxNamespacedName(i NodeIndex) *JsxNamespacedNameSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxNamespacedName {
+		panic("AsJsxNamespacedName called on " + k.String())
+	}
+	return &a.pJsxNamespacedName[a.Headers[i].Payload]
+}
+
+// AsJsxOpeningElement returns node i's payload; i must be one of: JsxOpeningElement.
+func (a *Arena) AsJsxOpeningElement(i NodeIndex) *JsxOpeningElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxOpeningElement {
+		panic("AsJsxOpeningElement called on " + k.String())
+	}
+	return &a.pJsxOpeningElement[a.Headers[i].Payload]
+}
+
+// AsJsxSelfClosingElement returns node i's payload; i must be one of: JsxSelfClosingElement.
+func (a *Arena) AsJsxSelfClosingElement(i NodeIndex) *JsxSelfClosingElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxSelfClosingElement {
+		panic("AsJsxSelfClosingElement called on " + k.String())
+	}
+	return &a.pJsxSelfClosingElement[a.Headers[i].Payload]
+}
+
+// AsJsxSpreadAttribute returns node i's payload; i must be one of: JsxSpreadAttribute.
+func (a *Arena) AsJsxSpreadAttribute(i NodeIndex) *JsxSpreadAttributeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxSpreadAttribute {
+		panic("AsJsxSpreadAttribute called on " + k.String())
+	}
+	return &a.pJsxSpreadAttribute[a.Headers[i].Payload]
+}
+
+// AsJsxText returns node i's payload; i must be one of: JsxText.
+func (a *Arena) AsJsxText(i NodeIndex) *JsxTextSoa {
+	if k := a.Headers[i].Kind; k != ast.KindJsxText {
+		panic("AsJsxText called on " + k.String())
+	}
+	return &a.pJsxText[a.Headers[i].Payload]
+}
+
+// AsLabeledStatement returns node i's payload; i must be one of: LabeledStatement.
+func (a *Arena) AsLabeledStatement(i NodeIndex) *LabeledStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindLabeledStatement {
+		panic("AsLabeledStatement called on " + k.String())
+	}
+	return &a.pLabeledStatement[a.Headers[i].Payload]
+}
+
+// AsLiteralTypeNode returns node i's payload; i must be one of: LiteralType.
+func (a *Arena) AsLiteralTypeNode(i NodeIndex) *LiteralTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindLiteralType {
+		panic("AsLiteralTypeNode called on " + k.String())
+	}
+	return &a.pLiteralTypeNode[a.Headers[i].Payload]
+}
+
+// AsMappedTypeNode returns node i's payload; i must be one of: MappedType.
+func (a *Arena) AsMappedTypeNode(i NodeIndex) *MappedTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindMappedType {
+		panic("AsMappedTypeNode called on " + k.String())
+	}
+	return &a.pMappedTypeNode[a.Headers[i].Payload]
+}
+
+// AsMetaProperty returns node i's payload; i must be one of: MetaProperty.
+func (a *Arena) AsMetaProperty(i NodeIndex) *MetaPropertySoa {
+	if k := a.Headers[i].Kind; k != ast.KindMetaProperty {
+		panic("AsMetaProperty called on " + k.String())
+	}
+	return &a.pMetaProperty[a.Headers[i].Payload]
+}
+
+// AsMethodDeclaration returns node i's payload; i must be one of: MethodDeclaration.
+func (a *Arena) AsMethodDeclaration(i NodeIndex) *MethodDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindMethodDeclaration {
+		panic("AsMethodDeclaration called on " + k.String())
+	}
+	return &a.pMethodDeclaration[a.Headers[i].Payload]
+}
+
+// AsMethodSignatureDeclaration returns node i's payload; i must be one of: MethodSignature.
+func (a *Arena) AsMethodSignatureDeclaration(i NodeIndex) *MethodSignatureDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindMethodSignature {
+		panic("AsMethodSignatureDeclaration called on " + k.String())
+	}
+	return &a.pMethodSignatureDeclaration[a.Headers[i].Payload]
+}
+
+// AsMissingDeclaration returns node i's payload; i must be one of: MissingDeclaration.
+func (a *Arena) AsMissingDeclaration(i NodeIndex) *MissingDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindMissingDeclaration {
+		panic("AsMissingDeclaration called on " + k.String())
+	}
+	return &a.pMissingDeclaration[a.Headers[i].Payload]
+}
+
+// AsModuleBlock returns node i's payload; i must be one of: ModuleBlock.
+func (a *Arena) AsModuleBlock(i NodeIndex) *ModuleBlockSoa {
+	if k := a.Headers[i].Kind; k != ast.KindModuleBlock {
+		panic("AsModuleBlock called on " + k.String())
+	}
+	return &a.pModuleBlock[a.Headers[i].Payload]
+}
+
+// AsModuleDeclaration returns node i's payload; i must be one of: ModuleDeclaration.
+func (a *Arena) AsModuleDeclaration(i NodeIndex) *ModuleDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindModuleDeclaration {
+		panic("AsModuleDeclaration called on " + k.String())
+	}
+	return &a.pModuleDeclaration[a.Headers[i].Payload]
+}
+
+// AsNamedExports returns node i's payload; i must be one of: NamedExports.
+func (a *Arena) AsNamedExports(i NodeIndex) *NamedExportsSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamedExports {
+		panic("AsNamedExports called on " + k.String())
+	}
+	return &a.pNamedExports[a.Headers[i].Payload]
+}
+
+// AsNamedImports returns node i's payload; i must be one of: NamedImports.
+func (a *Arena) AsNamedImports(i NodeIndex) *NamedImportsSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamedImports {
+		panic("AsNamedImports called on " + k.String())
+	}
+	return &a.pNamedImports[a.Headers[i].Payload]
+}
+
+// AsNamedTupleMember returns node i's payload; i must be one of: NamedTupleMember.
+func (a *Arena) AsNamedTupleMember(i NodeIndex) *NamedTupleMemberSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamedTupleMember {
+		panic("AsNamedTupleMember called on " + k.String())
+	}
+	return &a.pNamedTupleMember[a.Headers[i].Payload]
+}
+
+// AsNamespaceExport returns node i's payload; i must be one of: NamespaceExport.
+func (a *Arena) AsNamespaceExport(i NodeIndex) *NamespaceExportSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamespaceExport {
+		panic("AsNamespaceExport called on " + k.String())
+	}
+	return &a.pNamespaceExport[a.Headers[i].Payload]
+}
+
+// AsNamespaceExportDeclaration returns node i's payload; i must be one of: NamespaceExportDeclaration.
+func (a *Arena) AsNamespaceExportDeclaration(i NodeIndex) *NamespaceExportDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamespaceExportDeclaration {
+		panic("AsNamespaceExportDeclaration called on " + k.String())
+	}
+	return &a.pNamespaceExportDeclaration[a.Headers[i].Payload]
+}
+
+// AsNamespaceImport returns node i's payload; i must be one of: NamespaceImport.
+func (a *Arena) AsNamespaceImport(i NodeIndex) *NamespaceImportSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNamespaceImport {
+		panic("AsNamespaceImport called on " + k.String())
+	}
+	return &a.pNamespaceImport[a.Headers[i].Payload]
+}
+
+// AsNewExpression returns node i's payload; i must be one of: NewExpression.
+func (a *Arena) AsNewExpression(i NodeIndex) *NewExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNewExpression {
+		panic("AsNewExpression called on " + k.String())
+	}
+	return &a.pNewExpression[a.Headers[i].Payload]
+}
+
+// AsNoSubstitutionTemplateLiteral returns node i's payload; i must be one of: NoSubstitutionTemplateLiteral.
+func (a *Arena) AsNoSubstitutionTemplateLiteral(i NodeIndex) *NoSubstitutionTemplateLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNoSubstitutionTemplateLiteral {
+		panic("AsNoSubstitutionTemplateLiteral called on " + k.String())
+	}
+	return &a.pNoSubstitutionTemplateLiteral[a.Headers[i].Payload]
+}
+
+// AsNonNullExpression returns node i's payload; i must be one of: NonNullExpression.
+func (a *Arena) AsNonNullExpression(i NodeIndex) *NonNullExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNonNullExpression {
+		panic("AsNonNullExpression called on " + k.String())
+	}
+	return &a.pNonNullExpression[a.Headers[i].Payload]
+}
+
+// AsNumericLiteral returns node i's payload; i must be one of: NumericLiteral.
+func (a *Arena) AsNumericLiteral(i NodeIndex) *NumericLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindNumericLiteral {
+		panic("AsNumericLiteral called on " + k.String())
+	}
+	return &a.pNumericLiteral[a.Headers[i].Payload]
+}
+
+// AsObjectLiteralExpression returns node i's payload; i must be one of: ObjectLiteralExpression.
+func (a *Arena) AsObjectLiteralExpression(i NodeIndex) *ObjectLiteralExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindObjectLiteralExpression {
+		panic("AsObjectLiteralExpression called on " + k.String())
+	}
+	return &a.pObjectLiteralExpression[a.Headers[i].Payload]
+}
+
+// AsOptionalTypeNode returns node i's payload; i must be one of: OptionalType.
+func (a *Arena) AsOptionalTypeNode(i NodeIndex) *OptionalTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindOptionalType {
+		panic("AsOptionalTypeNode called on " + k.String())
+	}
+	return &a.pOptionalTypeNode[a.Headers[i].Payload]
+}
+
+// AsParameterDeclaration returns node i's payload; i must be one of: Parameter.
+func (a *Arena) AsParameterDeclaration(i NodeIndex) *ParameterDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindParameter {
+		panic("AsParameterDeclaration called on " + k.String())
+	}
+	return &a.pParameterDeclaration[a.Headers[i].Payload]
+}
+
+// AsParenthesizedExpression returns node i's payload; i must be one of: ParenthesizedExpression.
+func (a *Arena) AsParenthesizedExpression(i NodeIndex) *ParenthesizedExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindParenthesizedExpression {
+		panic("AsParenthesizedExpression called on " + k.String())
+	}
+	return &a.pParenthesizedExpression[a.Headers[i].Payload]
+}
+
+// AsParenthesizedTypeNode returns node i's payload; i must be one of: ParenthesizedType.
+func (a *Arena) AsParenthesizedTypeNode(i NodeIndex) *ParenthesizedTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindParenthesizedType {
+		panic("AsParenthesizedTypeNode called on " + k.String())
+	}
+	return &a.pParenthesizedTypeNode[a.Headers[i].Payload]
+}
+
+// AsPartiallyEmittedExpression returns node i's payload; i must be one of: PartiallyEmittedExpression.
+func (a *Arena) AsPartiallyEmittedExpression(i NodeIndex) *PartiallyEmittedExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPartiallyEmittedExpression {
+		panic("AsPartiallyEmittedExpression called on " + k.String())
+	}
+	return &a.pPartiallyEmittedExpression[a.Headers[i].Payload]
+}
+
+// AsPostfixUnaryExpression returns node i's payload; i must be one of: PostfixUnaryExpression.
+func (a *Arena) AsPostfixUnaryExpression(i NodeIndex) *PostfixUnaryExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPostfixUnaryExpression {
+		panic("AsPostfixUnaryExpression called on " + k.String())
+	}
+	return &a.pPostfixUnaryExpression[a.Headers[i].Payload]
+}
+
+// AsPrefixUnaryExpression returns node i's payload; i must be one of: PrefixUnaryExpression.
+func (a *Arena) AsPrefixUnaryExpression(i NodeIndex) *PrefixUnaryExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPrefixUnaryExpression {
+		panic("AsPrefixUnaryExpression called on " + k.String())
+	}
+	return &a.pPrefixUnaryExpression[a.Headers[i].Payload]
+}
+
+// AsPrivateIdentifier returns node i's payload; i must be one of: PrivateIdentifier.
+func (a *Arena) AsPrivateIdentifier(i NodeIndex) *PrivateIdentifierSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPrivateIdentifier {
+		panic("AsPrivateIdentifier called on " + k.String())
+	}
+	return &a.pPrivateIdentifier[a.Headers[i].Payload]
+}
+
+// AsPropertyAccessExpression returns node i's payload; i must be one of: PropertyAccessExpression.
+func (a *Arena) AsPropertyAccessExpression(i NodeIndex) *PropertyAccessExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPropertyAccessExpression {
+		panic("AsPropertyAccessExpression called on " + k.String())
+	}
+	return &a.pPropertyAccessExpression[a.Headers[i].Payload]
+}
+
+// AsPropertyAssignment returns node i's payload; i must be one of: PropertyAssignment.
+func (a *Arena) AsPropertyAssignment(i NodeIndex) *PropertyAssignmentSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPropertyAssignment {
+		panic("AsPropertyAssignment called on " + k.String())
+	}
+	return &a.pPropertyAssignment[a.Headers[i].Payload]
+}
+
+// AsPropertyDeclaration returns node i's payload; i must be one of: PropertyDeclaration.
+func (a *Arena) AsPropertyDeclaration(i NodeIndex) *PropertyDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPropertyDeclaration {
+		panic("AsPropertyDeclaration called on " + k.String())
+	}
+	return &a.pPropertyDeclaration[a.Headers[i].Payload]
+}
+
+// AsPropertySignatureDeclaration returns node i's payload; i must be one of: PropertySignature.
+func (a *Arena) AsPropertySignatureDeclaration(i NodeIndex) *PropertySignatureDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindPropertySignature {
+		panic("AsPropertySignatureDeclaration called on " + k.String())
+	}
+	return &a.pPropertySignatureDeclaration[a.Headers[i].Payload]
+}
+
+// AsQualifiedName returns node i's payload; i must be one of: QualifiedName.
+func (a *Arena) AsQualifiedName(i NodeIndex) *QualifiedNameSoa {
+	if k := a.Headers[i].Kind; k != ast.KindQualifiedName {
+		panic("AsQualifiedName called on " + k.String())
+	}
+	return &a.pQualifiedName[a.Headers[i].Payload]
+}
+
+// AsRegularExpressionLiteral returns node i's payload; i must be one of: RegularExpressionLiteral.
+func (a *Arena) AsRegularExpressionLiteral(i NodeIndex) *RegularExpressionLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindRegularExpressionLiteral {
+		panic("AsRegularExpressionLiteral called on " + k.String())
+	}
+	return &a.pRegularExpressionLiteral[a.Headers[i].Payload]
+}
+
+// AsRestTypeNode returns node i's payload; i must be one of: RestType.
+func (a *Arena) AsRestTypeNode(i NodeIndex) *RestTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindRestType {
+		panic("AsRestTypeNode called on " + k.String())
+	}
+	return &a.pRestTypeNode[a.Headers[i].Payload]
+}
+
+// AsReturnStatement returns node i's payload; i must be one of: ReturnStatement.
+func (a *Arena) AsReturnStatement(i NodeIndex) *ReturnStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindReturnStatement {
+		panic("AsReturnStatement called on " + k.String())
+	}
+	return &a.pReturnStatement[a.Headers[i].Payload]
+}
+
+// AsSatisfiesExpression returns node i's payload; i must be one of: SatisfiesExpression.
+func (a *Arena) AsSatisfiesExpression(i NodeIndex) *SatisfiesExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSatisfiesExpression {
+		panic("AsSatisfiesExpression called on " + k.String())
+	}
+	return &a.pSatisfiesExpression[a.Headers[i].Payload]
+}
+
+// AsSetAccessorDeclaration returns node i's payload; i must be one of: SetAccessor.
+func (a *Arena) AsSetAccessorDeclaration(i NodeIndex) *SetAccessorDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSetAccessor {
+		panic("AsSetAccessorDeclaration called on " + k.String())
+	}
+	return &a.pSetAccessorDeclaration[a.Headers[i].Payload]
+}
+
+// AsShorthandPropertyAssignment returns node i's payload; i must be one of: ShorthandPropertyAssignment.
+func (a *Arena) AsShorthandPropertyAssignment(i NodeIndex) *ShorthandPropertyAssignmentSoa {
+	if k := a.Headers[i].Kind; k != ast.KindShorthandPropertyAssignment {
+		panic("AsShorthandPropertyAssignment called on " + k.String())
+	}
+	return &a.pShorthandPropertyAssignment[a.Headers[i].Payload]
+}
+
+// AsSourceFile returns node i's payload; i must be one of: SourceFile.
+func (a *Arena) AsSourceFile(i NodeIndex) *SourceFileSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSourceFile {
+		panic("AsSourceFile called on " + k.String())
+	}
+	return &a.pSourceFile[a.Headers[i].Payload]
+}
+
+// AsSpreadAssignment returns node i's payload; i must be one of: SpreadAssignment.
+func (a *Arena) AsSpreadAssignment(i NodeIndex) *SpreadAssignmentSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSpreadAssignment {
+		panic("AsSpreadAssignment called on " + k.String())
+	}
+	return &a.pSpreadAssignment[a.Headers[i].Payload]
+}
+
+// AsSpreadElement returns node i's payload; i must be one of: SpreadElement.
+func (a *Arena) AsSpreadElement(i NodeIndex) *SpreadElementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSpreadElement {
+		panic("AsSpreadElement called on " + k.String())
+	}
+	return &a.pSpreadElement[a.Headers[i].Payload]
+}
+
+// AsStringLiteral returns node i's payload; i must be one of: StringLiteral.
+func (a *Arena) AsStringLiteral(i NodeIndex) *StringLiteralSoa {
+	if k := a.Headers[i].Kind; k != ast.KindStringLiteral {
+		panic("AsStringLiteral called on " + k.String())
+	}
+	return &a.pStringLiteral[a.Headers[i].Payload]
+}
+
+// AsSwitchStatement returns node i's payload; i must be one of: SwitchStatement.
+func (a *Arena) AsSwitchStatement(i NodeIndex) *SwitchStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSwitchStatement {
+		panic("AsSwitchStatement called on " + k.String())
+	}
+	return &a.pSwitchStatement[a.Headers[i].Payload]
+}
+
+// AsSyntaxList returns node i's payload; i must be one of: SyntaxList.
+func (a *Arena) AsSyntaxList(i NodeIndex) *SyntaxListSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSyntaxList {
+		panic("AsSyntaxList called on " + k.String())
+	}
+	return &a.pSyntaxList[a.Headers[i].Payload]
+}
+
+// AsSyntheticExpression returns node i's payload; i must be one of: SyntheticExpression.
+func (a *Arena) AsSyntheticExpression(i NodeIndex) *SyntheticExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSyntheticExpression {
+		panic("AsSyntheticExpression called on " + k.String())
+	}
+	return &a.pSyntheticExpression[a.Headers[i].Payload]
+}
+
+// AsSyntheticReferenceExpression returns node i's payload; i must be one of: SyntheticReferenceExpression.
+func (a *Arena) AsSyntheticReferenceExpression(i NodeIndex) *SyntheticReferenceExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindSyntheticReferenceExpression {
+		panic("AsSyntheticReferenceExpression called on " + k.String())
+	}
+	return &a.pSyntheticReferenceExpression[a.Headers[i].Payload]
+}
+
+// AsTaggedTemplateExpression returns node i's payload; i must be one of: TaggedTemplateExpression.
+func (a *Arena) AsTaggedTemplateExpression(i NodeIndex) *TaggedTemplateExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTaggedTemplateExpression {
+		panic("AsTaggedTemplateExpression called on " + k.String())
+	}
+	return &a.pTaggedTemplateExpression[a.Headers[i].Payload]
+}
+
+// AsTemplateExpression returns node i's payload; i must be one of: TemplateExpression.
+func (a *Arena) AsTemplateExpression(i NodeIndex) *TemplateExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateExpression {
+		panic("AsTemplateExpression called on " + k.String())
+	}
+	return &a.pTemplateExpression[a.Headers[i].Payload]
+}
+
+// AsTemplateHead returns node i's payload; i must be one of: TemplateHead.
+func (a *Arena) AsTemplateHead(i NodeIndex) *TemplateHeadSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateHead {
+		panic("AsTemplateHead called on " + k.String())
+	}
+	return &a.pTemplateHead[a.Headers[i].Payload]
+}
+
+// AsTemplateLiteralTypeNode returns node i's payload; i must be one of: TemplateLiteralType.
+func (a *Arena) AsTemplateLiteralTypeNode(i NodeIndex) *TemplateLiteralTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateLiteralType {
+		panic("AsTemplateLiteralTypeNode called on " + k.String())
+	}
+	return &a.pTemplateLiteralTypeNode[a.Headers[i].Payload]
+}
+
+// AsTemplateLiteralTypeSpan returns node i's payload; i must be one of: TemplateLiteralTypeSpan.
+func (a *Arena) AsTemplateLiteralTypeSpan(i NodeIndex) *TemplateLiteralTypeSpanSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateLiteralTypeSpan {
+		panic("AsTemplateLiteralTypeSpan called on " + k.String())
+	}
+	return &a.pTemplateLiteralTypeSpan[a.Headers[i].Payload]
+}
+
+// AsTemplateMiddle returns node i's payload; i must be one of: TemplateMiddle.
+func (a *Arena) AsTemplateMiddle(i NodeIndex) *TemplateMiddleSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateMiddle {
+		panic("AsTemplateMiddle called on " + k.String())
+	}
+	return &a.pTemplateMiddle[a.Headers[i].Payload]
+}
+
+// AsTemplateSpan returns node i's payload; i must be one of: TemplateSpan.
+func (a *Arena) AsTemplateSpan(i NodeIndex) *TemplateSpanSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateSpan {
+		panic("AsTemplateSpan called on " + k.String())
+	}
+	return &a.pTemplateSpan[a.Headers[i].Payload]
+}
+
+// AsTemplateTail returns node i's payload; i must be one of: TemplateTail.
+func (a *Arena) AsTemplateTail(i NodeIndex) *TemplateTailSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTemplateTail {
+		panic("AsTemplateTail called on " + k.String())
+	}
+	return &a.pTemplateTail[a.Headers[i].Payload]
+}
+
+// AsThrowStatement returns node i's payload; i must be one of: ThrowStatement.
+func (a *Arena) AsThrowStatement(i NodeIndex) *ThrowStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindThrowStatement {
+		panic("AsThrowStatement called on " + k.String())
+	}
+	return &a.pThrowStatement[a.Headers[i].Payload]
+}
+
+// AsTryStatement returns node i's payload; i must be one of: TryStatement.
+func (a *Arena) AsTryStatement(i NodeIndex) *TryStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTryStatement {
+		panic("AsTryStatement called on " + k.String())
+	}
+	return &a.pTryStatement[a.Headers[i].Payload]
+}
+
+// AsTupleTypeNode returns node i's payload; i must be one of: TupleType.
+func (a *Arena) AsTupleTypeNode(i NodeIndex) *TupleTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTupleType {
+		panic("AsTupleTypeNode called on " + k.String())
+	}
+	return &a.pTupleTypeNode[a.Headers[i].Payload]
+}
+
+// AsTypeAliasDeclaration returns node i's payload; i must be one of: TypeAliasDeclaration, JSTypeAliasDeclaration.
+func (a *Arena) AsTypeAliasDeclaration(i NodeIndex) *TypeAliasDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeAliasDeclaration && k != ast.KindJSTypeAliasDeclaration {
+		panic("AsTypeAliasDeclaration called on " + k.String())
+	}
+	return &a.pTypeAliasDeclaration[a.Headers[i].Payload]
+}
+
+// AsTypeAssertion returns node i's payload; i must be one of: TypeAssertionExpression.
+func (a *Arena) AsTypeAssertion(i NodeIndex) *TypeAssertionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeAssertionExpression {
+		panic("AsTypeAssertion called on " + k.String())
+	}
+	return &a.pTypeAssertion[a.Headers[i].Payload]
+}
+
+// AsTypeLiteralNode returns node i's payload; i must be one of: TypeLiteral.
+func (a *Arena) AsTypeLiteralNode(i NodeIndex) *TypeLiteralNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeLiteral {
+		panic("AsTypeLiteralNode called on " + k.String())
+	}
+	return &a.pTypeLiteralNode[a.Headers[i].Payload]
+}
+
+// AsTypeOfExpression returns node i's payload; i must be one of: TypeOfExpression.
+func (a *Arena) AsTypeOfExpression(i NodeIndex) *TypeOfExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeOfExpression {
+		panic("AsTypeOfExpression called on " + k.String())
+	}
+	return &a.pTypeOfExpression[a.Headers[i].Payload]
+}
+
+// AsTypeOperatorNode returns node i's payload; i must be one of: TypeOperator.
+func (a *Arena) AsTypeOperatorNode(i NodeIndex) *TypeOperatorNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeOperator {
+		panic("AsTypeOperatorNode called on " + k.String())
+	}
+	return &a.pTypeOperatorNode[a.Headers[i].Payload]
+}
+
+// AsTypeParameterDeclaration returns node i's payload; i must be one of: TypeParameter.
+func (a *Arena) AsTypeParameterDeclaration(i NodeIndex) *TypeParameterDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeParameter {
+		panic("AsTypeParameterDeclaration called on " + k.String())
+	}
+	return &a.pTypeParameterDeclaration[a.Headers[i].Payload]
+}
+
+// AsTypePredicateNode returns node i's payload; i must be one of: TypePredicate.
+func (a *Arena) AsTypePredicateNode(i NodeIndex) *TypePredicateNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypePredicate {
+		panic("AsTypePredicateNode called on " + k.String())
+	}
+	return &a.pTypePredicateNode[a.Headers[i].Payload]
+}
+
+// AsTypeQueryNode returns node i's payload; i must be one of: TypeQuery.
+func (a *Arena) AsTypeQueryNode(i NodeIndex) *TypeQueryNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeQuery {
+		panic("AsTypeQueryNode called on " + k.String())
+	}
+	return &a.pTypeQueryNode[a.Headers[i].Payload]
+}
+
+// AsTypeReferenceNode returns node i's payload; i must be one of: TypeReference.
+func (a *Arena) AsTypeReferenceNode(i NodeIndex) *TypeReferenceNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindTypeReference {
+		panic("AsTypeReferenceNode called on " + k.String())
+	}
+	return &a.pTypeReferenceNode[a.Headers[i].Payload]
+}
+
+// AsUnionTypeNode returns node i's payload; i must be one of: UnionType.
+func (a *Arena) AsUnionTypeNode(i NodeIndex) *UnionTypeNodeSoa {
+	if k := a.Headers[i].Kind; k != ast.KindUnionType {
+		panic("AsUnionTypeNode called on " + k.String())
+	}
+	return &a.pUnionTypeNode[a.Headers[i].Payload]
+}
+
+// AsVariableDeclaration returns node i's payload; i must be one of: VariableDeclaration.
+func (a *Arena) AsVariableDeclaration(i NodeIndex) *VariableDeclarationSoa {
+	if k := a.Headers[i].Kind; k != ast.KindVariableDeclaration {
+		panic("AsVariableDeclaration called on " + k.String())
+	}
+	return &a.pVariableDeclaration[a.Headers[i].Payload]
+}
+
+// AsVariableDeclarationList returns node i's payload; i must be one of: VariableDeclarationList.
+func (a *Arena) AsVariableDeclarationList(i NodeIndex) *VariableDeclarationListSoa {
+	if k := a.Headers[i].Kind; k != ast.KindVariableDeclarationList {
+		panic("AsVariableDeclarationList called on " + k.String())
+	}
+	return &a.pVariableDeclarationList[a.Headers[i].Payload]
+}
+
+// AsVariableStatement returns node i's payload; i must be one of: VariableStatement.
+func (a *Arena) AsVariableStatement(i NodeIndex) *VariableStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindVariableStatement {
+		panic("AsVariableStatement called on " + k.String())
+	}
+	return &a.pVariableStatement[a.Headers[i].Payload]
+}
+
+// AsVoidExpression returns node i's payload; i must be one of: VoidExpression.
+func (a *Arena) AsVoidExpression(i NodeIndex) *VoidExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindVoidExpression {
+		panic("AsVoidExpression called on " + k.String())
+	}
+	return &a.pVoidExpression[a.Headers[i].Payload]
+}
+
+// AsWhileStatement returns node i's payload; i must be one of: WhileStatement.
+func (a *Arena) AsWhileStatement(i NodeIndex) *WhileStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindWhileStatement {
+		panic("AsWhileStatement called on " + k.String())
+	}
+	return &a.pWhileStatement[a.Headers[i].Payload]
+}
+
+// AsWithStatement returns node i's payload; i must be one of: WithStatement.
+func (a *Arena) AsWithStatement(i NodeIndex) *WithStatementSoa {
+	if k := a.Headers[i].Kind; k != ast.KindWithStatement {
+		panic("AsWithStatement called on " + k.String())
+	}
+	return &a.pWithStatement[a.Headers[i].Payload]
+}
+
+// AsYieldExpression returns node i's payload; i must be one of: YieldExpression.
+func (a *Arena) AsYieldExpression(i NodeIndex) *YieldExpressionSoa {
+	if k := a.Headers[i].Kind; k != ast.KindYieldExpression {
+		panic("AsYieldExpression called on " + k.String())
+	}
+	return &a.pYieldExpression[a.Headers[i].Payload]
+}
+
 // payloadTypesForTest lists every payload type so tests can verify they
 // contain no pointers (the property that makes arenas noscan).
 var payloadTypesForTest = []any{

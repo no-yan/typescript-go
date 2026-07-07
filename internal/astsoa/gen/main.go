@@ -21,6 +21,7 @@ func main() {
 
 	write(filepath.Join(*outDir, "soa_generated.go"), emitSoa(defs))
 	write(filepath.Join(*outDir, "convert_generated.go"), emitConvert(defs))
+	write(filepath.Join(*outDir, "fieldcheck_generated_test.go"), emitFieldCheck(defs))
 	fmt.Printf("generated %d payload types\n", len(defs))
 }
 

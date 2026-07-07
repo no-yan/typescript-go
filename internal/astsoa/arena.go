@@ -67,6 +67,25 @@ func (a *Arena) NodeCount() int { return len(a.Headers) - 1 }
 // String resolves an interned string.
 func (a *Arena) String(i StrIndex) string { return a.Strings[i] }
 
+// ── Header getters ─────────────────────────────────────────────────────────
+
+func (a *Arena) Kind(i NodeIndex) ast.Kind        { return a.Headers[i].Kind }
+func (a *Arena) Flags(i NodeIndex) ast.NodeFlags  { return a.Headers[i].Flags }
+func (a *Arena) Loc(i NodeIndex) core.TextRange   { return a.Headers[i].Loc }
+func (a *Arena) Parent(i NodeIndex) NodeIndex     { return a.Headers[i].Parent }
+
+// ListNodes returns a list's elements (nil for the nil list).
+func (a *Arena) ListNodes(li ListIndex) []NodeIndex {
+	if li == 0 {
+		return nil
+	}
+	l := &a.Lists[li]
+	return a.Children[l.Start : l.Start+l.Count]
+}
+
+// ListLoc returns a list's source range.
+func (a *Arena) ListLoc(li ListIndex) core.TextRange { return a.Lists[li].Loc }
+
 // ── Conversion from the existing AST ──────────────────────────────────────
 
 type builder struct {
