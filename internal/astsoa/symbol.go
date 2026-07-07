@@ -168,13 +168,22 @@ type Binder struct {
 	notConstEnumOnlyModules map[SymbolIndex]bool
 
 	// Interned names used by the binder itself.
-	nameMissing      StrIndex
-	nameDefault      StrIndex
-	nameExportEquals StrIndex
-	nameExportStar   StrIndex
-	nameGlobal       StrIndex
-	namePrototype    StrIndex
-	nameFunction     StrIndex
+	nameMissing       StrIndex
+	nameDefault       StrIndex
+	nameExportEquals  StrIndex
+	nameExportStar    StrIndex
+	nameGlobal        StrIndex
+	namePrototype     StrIndex
+	nameFunction      StrIndex
+	nameComputed      StrIndex
+	nameClass         StrIndex
+	nameObject        StrIndex
+	nameType          StrIndex
+	nameJSXAttributes StrIndex
+	nameConstructor   StrIndex
+	nameCall          StrIndex
+	nameNew           StrIndex
+	nameIndex         StrIndex
 }
 
 // BindArena binds a converted SourceFile arena and returns the populated
@@ -195,6 +204,15 @@ func BindArena(a *Arena, opts BindOptions) *SymbolArena {
 		nameGlobal:              a.Intern(ast.InternalSymbolNameGlobal),
 		namePrototype:           a.Intern("prototype"),
 		nameFunction:            a.Intern(ast.InternalSymbolNameFunction),
+		nameComputed:            a.Intern(ast.InternalSymbolNameComputed),
+		nameClass:               a.Intern(ast.InternalSymbolNameClass),
+		nameObject:              a.Intern(ast.InternalSymbolNameObject),
+		nameType:                a.Intern(ast.InternalSymbolNameType),
+		nameJSXAttributes:       a.Intern(ast.InternalSymbolNameJSXAttributes),
+		nameConstructor:         a.Intern(ast.InternalSymbolNameConstructor),
+		nameCall:                a.Intern(ast.InternalSymbolNameCall),
+		nameNew:                 a.Intern(ast.InternalSymbolNameNew),
+		nameIndex:               a.Intern(ast.InternalSymbolNameIndex),
 	}
 	b.bindFunc = b.bind
 	b.unreachableFlow = b.fa.newFlowNode(ast.FlowFlagsUnreachable)

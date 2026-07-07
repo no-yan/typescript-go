@@ -42,26 +42,48 @@ func (b *Binder) bind(node NodeIndex) bool {
 		}
 	case ast.KindThisType:
 		b.seenThisKeyword = true
+	case ast.KindTypeParameter:
+		b.bindTypeParameter(node)
+	case ast.KindParameter:
+		b.bindParameter(node)
 	case ast.KindVariableDeclaration:
 		b.bindVariableDeclarationOrBindingElement(node)
 	case ast.KindBindingElement:
 		b.fa.FlowOf[node] = b.currentFlow
 		b.bindVariableDeclarationOrBindingElement(node)
-	case ast.KindMethodDeclaration, ast.KindGetAccessor, ast.KindSetAccessor:
-		// Flow-only subset of bindPropertyOrMethodOrAccessor; member symbol
-		// declaration is not ported.
-		if !b.opts.IsDeclarationFile && b.a.Flags(node)&ast.NodeFlagsAmbient == 0 && b.isAsyncFunction(node) {
-			b.emitFlags |= ast.NodeFlagsHasAsyncFunctions
-		}
-		if b.currentFlow != 0 && b.isObjectLiteralOrClassExpressionMethodOrAccessor(node) {
-			b.setFlowNode(node, b.currentFlow)
-		}
+	case ast.KindPropertyDeclaration, ast.KindPropertySignature:
+		b.bindPropertyWorker(node)
+	case ast.KindPropertyAssignment, ast.KindShorthandPropertyAssignment:
+		b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsProperty, ast.SymbolFlagsPropertyExcludes)
+	case ast.KindEnumMember:
+		b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsEnumMember, ast.SymbolFlagsEnumMemberExcludes)
+	case ast.KindCallSignature, ast.KindConstructSignature, ast.KindIndexSignature:
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsSignature, ast.SymbolFlagsNone)
+	case ast.KindMethodDeclaration, ast.KindMethodSignature:
+		b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsMethod|b.getOptionalSymbolFlagForNode(node),
+			core.IfElse(b.isObjectLiteralMethod(node), ast.SymbolFlagsValue, ast.SymbolFlagsMethodExcludes))
 	case ast.KindFunctionDeclaration:
 		b.bindFunctionDeclaration(node)
+	case ast.KindConstructor:
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsConstructor, ast.SymbolFlagsNone)
+	case ast.KindGetAccessor:
+		b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsGetAccessor, ast.SymbolFlagsGetAccessorExcludes)
+	case ast.KindSetAccessor:
+		b.bindPropertyOrMethodOrAccessor(node, ast.SymbolFlagsSetAccessor, ast.SymbolFlagsSetAccessorExcludes)
+	case ast.KindFunctionType, ast.KindConstructorType:
+		b.bindFunctionOrConstructorType(node)
+	case ast.KindTypeLiteral, ast.KindMappedType:
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsTypeLiteral, b.nameType)
+	case ast.KindObjectLiteralExpression:
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsObjectLiteral, b.nameObject)
 	case ast.KindFunctionExpression, ast.KindArrowFunction:
 		b.bindFunctionExpression(node)
-	case ast.KindClassDeclaration:
+	case ast.KindClassExpression, ast.KindClassDeclaration:
 		b.bindClassLikeDeclaration(node)
+	case ast.KindJsxAttributes:
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsObjectLiteral, b.nameJSXAttributes)
+	case ast.KindJsxAttribute:
+		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsProperty, ast.SymbolFlagsPropertyExcludes)
 	case ast.KindInterfaceDeclaration:
 		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsInterface, ast.SymbolFlagsInterfaceExcludes)
 	case ast.KindTypeAliasDeclaration:
@@ -73,9 +95,6 @@ func (b *Binder) bind(node NodeIndex) bool {
 		}
 	case ast.KindEnumDeclaration:
 		b.bindEnumDeclaration(node)
-	case ast.KindEnumMember:
-		// bindPropertyOrMethodOrAccessor subset: enum member names are literal.
-		b.declareSymbolAndAddToSymbolTable(node, ast.SymbolFlagsEnumMember, ast.SymbolFlagsEnumMemberExcludes)
 	case ast.KindModuleDeclaration:
 		b.bindModuleDeclaration(node)
 	case ast.KindImportEqualsDeclaration, ast.KindNamespaceImport, ast.KindImportSpecifier, ast.KindExportSpecifier:
@@ -89,9 +108,8 @@ func (b *Binder) bind(node NodeIndex) bool {
 	case ast.KindSourceFile:
 		b.bindSourceFileIfExternalModule()
 		// TODO(astsoa): KindNamespaceExportDeclaration (GlobalExports), JS
-		// assignment declarations (BinaryExpression/CallExpression), class
-		// member / parameter / type parameter / object and JSX member symbols,
-		// and strict-mode checks are not ported yet.
+		// assignment declarations (BinaryExpression/CallExpression), and
+		// strict-mode checks are not ported yet.
 	}
 	thisNodeOrAnySubnodesHasError := b.a.Flags(node)&ast.NodeFlagsThisNodeHasError != 0
 	if b.a.Kind(node) > ast.KindLastToken {
@@ -231,9 +249,20 @@ func (b *Binder) hasExportDeclarations(node NodeIndex) bool {
 }
 
 func (b *Binder) bindClassLikeDeclaration(node NodeIndex) {
-	// TODO(astsoa): KindClassExpression (anonymous declaration + classifiableNames).
-	b.bindBlockScopedDeclaration(node, ast.SymbolFlagsClass, ast.SymbolFlagsClassExcludes)
+	switch b.a.Kind(node) {
+	case ast.KindClassDeclaration:
+		b.bindBlockScopedDeclaration(node, ast.SymbolFlagsClass, ast.SymbolFlagsClassExcludes)
+	case ast.KindClassExpression:
+		// TODO(astsoa): classifiableNames bookkeeping.
+		nameText := b.nameClass
+		if name := b.a.AsClassExpression(node).Name; name != 0 {
+			nameText = b.a.AsIdentifier(name).Text
+		}
+		b.bindAnonymousDeclaration(node, ast.SymbolFlagsClass, nameText)
+	}
 	symbol := b.symbolOf(node)
+	// Duplicate-'prototype' diagnostic elided; the table overwrite matches the
+	// original.
 	prototypeSymbol := b.newSymbol(ast.SymbolFlagsProperty|ast.SymbolFlagsPrototype, b.namePrototype)
 	b.sa.Tables[b.exportsOf(symbol)][b.namePrototype] = prototypeSymbol
 	b.sa.Symbols[prototypeSymbol].Parent = symbol
@@ -425,8 +454,11 @@ func (b *Binder) declareSymbolAndAddToSymbolTable(node NodeIndex, symbolFlags as
 	case ast.KindTypeLiteral, ast.KindObjectLiteralExpression, ast.KindInterfaceDeclaration, ast.KindJsxAttributes:
 		return b.declareSymbol(b.membersOf(b.symbolOf(b.container)), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
 	case ast.KindClassExpression, ast.KindClassDeclaration:
-		// TODO(astsoa): class member static/instance split; members are not
-		// bound in this subset, so this path only serves nested aliases.
+		// declareClassMember: static members go to exports, instance members
+		// to members.
+		if b.isStatic(node) {
+			return b.declareSymbol(b.exportsOf(b.symbolOf(b.container)), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
+		}
 		return b.declareSymbol(b.membersOf(b.symbolOf(b.container)), b.symbolOf(b.container), node, symbolFlags, symbolExcludes)
 	default:
 		return b.declareSymbol(b.getLocals(b.container), 0 /*parent*/, node, symbolFlags, symbolExcludes)
@@ -448,16 +480,45 @@ func (b *Binder) getDeclarationName(node NodeIndex) StrIndex {
 			return b.a.Intern("\"" + b.a.String(b.a.AsStringLiteral(name).Text) + "\"")
 		}
 		switch b.a.Kind(name) {
-		case ast.KindIdentifier:
-			return b.a.AsIdentifier(name).Text
-		case ast.KindStringLiteral:
-			return b.a.AsStringLiteral(name).Text
+		case ast.KindPrivateIdentifier:
+			// containingClass exists because private names are only allowed
+			// inside classes (nil only under prior parse errors).
+			containingClass := b.containingClassOf(node)
+			if containingClass == 0 {
+				return b.nameMissing
+			}
+			return b.getSymbolNameForPrivateIdentifier(b.symbolOf(containingClass), b.a.AsPrivateIdentifier(name).Text)
+		case ast.KindIdentifier, ast.KindStringLiteral, ast.KindNoSubstitutionTemplateLiteral, ast.KindNumericLiteral:
+			text, _ := b.textOfName(name)
+			return text
+		case ast.KindJsxNamespacedName:
+			jn := b.a.AsJsxNamespacedName(name)
+			return b.a.Intern(b.a.String(b.a.AsIdentifier(jn.Namespace).Text) + ":" + b.a.String(b.a.AsIdentifier(jn.Name).Text))
+		case ast.KindComputedPropertyName:
+			expr := b.a.AsComputedPropertyName(name).Expression
+			// treat computed property names where expression is string/numeric literal as just string/numeric literal
+			if b.isStringOrNumericLiteralLike(expr) {
+				text, _ := b.textOfName(expr)
+				return text
+			}
+			if b.isSignedNumericLiteral(expr) {
+				u := b.a.AsPrefixUnaryExpression(expr)
+				operand, _ := b.textOfName(u.Operand)
+				return b.a.Intern(core.IfElse(u.Operator == ast.KindPlusToken, "+", "-") + b.a.String(operand))
+			}
+			panic("Only computed properties with literal names have declaration names")
 		}
-		// TODO(astsoa): private identifiers, numeric literals, computed and
-		// JSX names — not reachable from the bound subset.
 		return b.nameMissing
 	}
 	switch b.a.Kind(node) {
+	case ast.KindConstructor:
+		return b.nameConstructor
+	case ast.KindFunctionType, ast.KindCallSignature:
+		return b.nameCall
+	case ast.KindConstructorType, ast.KindConstructSignature:
+		return b.nameNew
+	case ast.KindIndexSignature:
+		return b.nameIndex
 	case ast.KindExportDeclaration:
 		return b.nameExportStar
 	case ast.KindSourceFile:
@@ -484,6 +545,32 @@ func (b *Binder) nameOfDeclaration(node NodeIndex) NodeIndex {
 		return b.a.AsBindingElement(node).Name
 	case ast.KindEnumMember:
 		return b.a.AsEnumMember(node).Name
+	case ast.KindTypeParameter:
+		return b.a.AsTypeParameterDeclaration(node).Name
+	case ast.KindParameter:
+		return b.a.AsParameterDeclaration(node).Name
+	case ast.KindPropertyDeclaration:
+		return b.a.AsPropertyDeclaration(node).Name
+	case ast.KindPropertySignature:
+		return b.a.AsPropertySignatureDeclaration(node).Name
+	case ast.KindMethodDeclaration:
+		return b.a.AsMethodDeclaration(node).Name
+	case ast.KindMethodSignature:
+		return b.a.AsMethodSignatureDeclaration(node).Name
+	case ast.KindGetAccessor:
+		return b.a.AsGetAccessorDeclaration(node).Name
+	case ast.KindSetAccessor:
+		return b.a.AsSetAccessorDeclaration(node).Name
+	case ast.KindPropertyAssignment:
+		return b.a.AsPropertyAssignment(node).Name
+	case ast.KindShorthandPropertyAssignment:
+		return b.a.AsShorthandPropertyAssignment(node).Name
+	case ast.KindJsxAttribute:
+		return b.a.AsJsxAttribute(node).Name
+	case ast.KindClassExpression:
+		return b.a.AsClassExpression(node).Name
+	case ast.KindFunctionExpression:
+		return b.a.AsFunctionExpression(node).Name
 	}
 	return b.a.declarationNameOf(node)
 }
@@ -826,6 +913,18 @@ func (b *Binder) modifiersOf(node NodeIndex) ListIndex {
 		return b.a.AsClassStaticBlockDeclaration(node).Modifiers
 	case ast.KindParameter:
 		return b.a.AsParameterDeclaration(node).Modifiers
+	case ast.KindTypeParameter:
+		return b.a.AsTypeParameterDeclaration(node).Modifiers
+	case ast.KindPropertySignature:
+		return b.a.AsPropertySignatureDeclaration(node).Modifiers
+	case ast.KindMethodSignature:
+		return b.a.AsMethodSignatureDeclaration(node).Modifiers
+	case ast.KindIndexSignature:
+		return b.a.AsIndexSignatureDeclaration(node).Modifiers
+	case ast.KindPropertyAssignment:
+		return b.a.AsPropertyAssignment(node).Modifiers
+	case ast.KindShorthandPropertyAssignment:
+		return b.a.AsShorthandPropertyAssignment(node).Modifiers
 	}
 	return 0
 }

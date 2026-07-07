@@ -3,6 +3,7 @@ package astsoa
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/microsoft/typescript-go/internal/ast"
@@ -123,14 +124,21 @@ func TestBinderLockstep(t *testing.T) {
 			if f.Symbol != nil {
 				st.compareSymbolPair("file symbol", f.Symbol, sa.NodeSymbols[1])
 			}
-			// Module containers and standalone blocks.
+			// Every locals container (modules, blocks, function-likes, type
+			// aliases, mapped/conditional types, catch/for/case scopes) and
+			// every node-attached symbol (members, anonymous type literals,
+			// object literals, class expressions, computed names, ...).
 			for n, i := range idx {
-				switch {
-				case ast.IsModuleDeclaration(n):
-					st.compareTables(fmt.Sprintf("module locals %v", n.Loc), n.Locals(), sa.LocalsOf(i))
-					st.compareSymbolPair(fmt.Sprintf("module symbol %v", n.Loc), n.Symbol(), sa.NodeSymbols[i])
-				case n.Kind == ast.KindBlock && !ast.IsFunctionLike(n.Parent):
-					st.compareTables(fmt.Sprintf("block locals %v", n.Loc), n.Locals(), sa.LocalsOf(i))
+				if lc := n.LocalsContainerData(); lc != nil {
+					st.compareTables(fmt.Sprintf("locals of %v %v", n.Kind, n.Loc), lc.Locals, sa.LocalsOf(i))
+				}
+				if sym := n.Symbol(); sym != nil {
+					if !st.coveredByPort(sym) {
+						st.skipped++
+						st.skippedKeys = append(st.skippedKeys, fmt.Sprintf("node symbol %v", n.Kind))
+						continue
+					}
+					st.compareSymbolPair(fmt.Sprintf("symbol of %v %v", n.Kind, n.Loc), sym, sa.NodeSymbols[i])
 				}
 			}
 
@@ -174,19 +182,48 @@ func (st *symbolTableComparer) coveredByPort(sym *ast.Symbol) bool {
 	return true
 }
 
+// normalizePrivateName erases the symbol-ID component of mangled private
+// names (`\xFE#<id>@text`): the port uses SymbolIndex where the oracle uses
+// the process-global symbol ID, so the numeric part legitimately differs.
+func normalizePrivateName(name string) string {
+	rest, ok := strings.CutPrefix(name, ast.InternalSymbolNamePrefix+"#")
+	if !ok {
+		return name
+	}
+	if _, after, found := strings.Cut(rest, "@"); found {
+		return ast.InternalSymbolNamePrefix + "#@" + after
+	}
+	return name
+}
+
+// lookupPortKey finds the port-table entry for an oracle key, matching
+// private names by their normalized form.
+func (st *symbolTableComparer) lookupPortKey(table map[StrIndex]SymbolIndex, name string) SymbolIndex {
+	if nameIdx, interned := st.a.Lookup(name); interned {
+		if got := table[nameIdx]; got != 0 {
+			return got
+		}
+	}
+	norm := normalizePrivateName(name)
+	if norm == name {
+		return 0
+	}
+	for nameIdx, sym := range table {
+		if normalizePrivateName(st.a.String(nameIdx)) == norm {
+			return sym
+		}
+	}
+	return 0
+}
+
 func (st *symbolTableComparer) compareTables(what string, oracle ast.SymbolTable, ours TableIndex) {
 	table := st.sa.Table(ours)
 	if oracle == nil && table == nil {
 		return
 	}
 	st.tables++
-	matched := 0
 	for name, sym := range oracle {
-		nameIdx, interned := st.a.Lookup(name)
-		var got SymbolIndex
-		if interned {
-			got = table[nameIdx]
-		}
+		got := st.lookupPortKey(table, name)
 		if !st.coveredByPort(sym) {
 			st.skipped++
 			st.skippedKeys = append(st.skippedKeys, name)
@@ -199,16 +236,18 @@ func (st *symbolTableComparer) compareTables(what string, oracle ast.SymbolTable
 			st.errorf("%s[%q]: missing in port (oracle flags %v)", what, name, sym.Flags)
 			continue
 		}
-		matched++
 		st.compareSymbol(fmt.Sprintf("%s[%q]", what, name), sym, got)
 	}
 	// Extra-key check: every port entry must correspond to an oracle entry.
+	oracleNorm := make(map[string]bool, len(oracle))
+	for name := range oracle {
+		oracleNorm[normalizePrivateName(name)] = true
+	}
 	for nameIdx := range table {
-		if _, ok := oracle[st.a.String(nameIdx)]; !ok {
+		if !oracleNorm[normalizePrivateName(st.a.String(nameIdx))] {
 			st.errorf("%s[%q]: extra symbol in port", what, st.a.String(nameIdx))
 		}
 	}
-	_ = matched
 }
 
 func (st *symbolTableComparer) compareSymbolPair(what string, oracle *ast.Symbol, got SymbolIndex) {
@@ -220,16 +259,21 @@ func (st *symbolTableComparer) compareSymbolPair(what string, oracle *ast.Symbol
 		return
 	}
 	st.compareSymbol(what, oracle, got)
-	st.compareTables(what+".exports", oracle.Exports, st.sa.Symbols[got].Exports)
 }
 
 func (st *symbolTableComparer) compareSymbol(what string, oracle *ast.Symbol, got SymbolIndex) {
+	// Each symbol is fully compared once; Members/Exports recursion below
+	// makes revisits common.
+	if st.seen[oracle] {
+		return
+	}
+	st.seen[oracle] = true
 	st.symbols++
 	sd := st.sa.Symbols[got]
 	if oracle.Flags != sd.Flags {
 		st.errorf("%s: flags %v, want %v", what, sd.Flags, oracle.Flags)
 	}
-	if oracle.Name != st.a.String(sd.Name) {
+	if normalizePrivateName(oracle.Name) != normalizePrivateName(st.a.String(sd.Name)) {
 		st.errorf("%s: name %q, want %q", what, st.a.String(sd.Name), oracle.Name)
 	}
 	wantDecls := make([]NodeIndex, 0, len(oracle.Declarations))
@@ -254,6 +298,10 @@ func (st *symbolTableComparer) compareSymbol(what string, oracle *ast.Symbol, go
 	} else if oracle.ExportSymbol != nil && oracle.ExportSymbol.Flags != st.sa.Symbols[sd.ExportSymbol].Flags {
 		st.errorf("%s: exportSymbol flags %v, want %v", what, st.sa.Symbols[sd.ExportSymbol].Flags, oracle.ExportSymbol.Flags)
 	}
+	// Recurse into member and export tables so class/interface/enum/object
+	// literal members are verified wherever their owner is reachable from.
+	st.compareTables(what+".members", oracle.Members, sd.Members)
+	st.compareTables(what+".exports", oracle.Exports, sd.Exports)
 }
 
 var _ = binderCases // silence unused; retained as documentation of non-goals
