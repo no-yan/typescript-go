@@ -19,6 +19,7 @@ const (
 	typeKindIntrinsic typeKind = iota
 	typeKindLiteral
 	typeKindUnion
+	typeKindObject
 	typeKindUnsupported
 )
 
@@ -63,6 +64,40 @@ type IntrinsicTypeSoa struct {
 	Name GStrIndex
 }
 
+// ObjectTypeSoa is the payload of interfaces and anonymous object types
+// (type literals, function/constructor type nodes, method types). Members
+// come from the symbol in TypeData.Symbol and are materialized lazily into
+// the Props/SigLists/IndexInfoList slabs, mirroring the checker's deferred
+// resolveStructuredTypeMembers.
+type ObjectTypeSoa struct {
+	Resolved               bool
+	PropsStart, PropsCount uint32 // span in TypeArena.PropLists
+	CallStart, CallCount   uint32 // span in TypeArena.SigLists
+	CtorStart, CtorCount   uint32 // span in TypeArena.SigLists
+	IndexStart, IndexCount uint32 // span in TypeArena.IndexInfoList
+}
+
+// SigIndex identifies a signature within a TypeArena. 0 is the nil signature.
+type SigIndex uint32
+
+// SignatureSoa mirrors checker.Signature for the declared-type slice:
+// parameters are symbol refs, the return type resolves lazily from the
+// annotation.
+type SignatureSoa struct {
+	Flags                  checker.SignatureFlags
+	Decl                   NodeRef
+	ParamStart, ParamCount uint32 // span in TypeArena.ParamLists
+	ThisParam              SymbolRef
+	MinArgs                uint32
+	Return                 TypeIndex // 0 = not yet resolved
+}
+
+// IndexInfoSoa mirrors checker.IndexInfo without the declaration pointer.
+type IndexInfoSoa struct {
+	Key, Value TypeIndex
+	IsReadonly bool
+}
+
 // UnsupportedTypeSoa marks constructs outside the current vertical slice;
 // lockstep tests count these as skips rather than comparing them.
 type UnsupportedTypeSoa struct {
@@ -85,7 +120,15 @@ type TypeArena struct {
 	pIntrinsic   []IntrinsicTypeSoa
 	pLiteral     []LiteralTypeSoa
 	pUnion       []UnionTypeSoa
+	pObject      []ObjectTypeSoa
 	pUnsupported []UnsupportedTypeSoa
+
+	// Structured-type slabs (all pointer-free).
+	Sigs          []SignatureSoa
+	SigLists      []SigIndex
+	ParamLists    []SymbolRef
+	PropLists     []SymbolRef
+	IndexInfoList []IndexInfoSoa
 
 	// Interning tables. Integer keys/values keep the buckets noscan.
 	numberLits map[uint64]TypeIndex
@@ -123,7 +166,9 @@ func NewTypeArena(ps *ProgramSymbols) *TypeArena {
 		pIntrinsic:   make([]IntrinsicTypeSoa, 1),
 		pLiteral:     make([]LiteralTypeSoa, 1),
 		pUnion:       make([]UnionTypeSoa, 1),
+		pObject:      make([]ObjectTypeSoa, 1),
 		pUnsupported: make([]UnsupportedTypeSoa, 1),
+		Sigs:         make([]SignatureSoa, 1),
 		numberLits:   make(map[uint64]TypeIndex),
 		stringLits:   make(map[GStrIndex]TypeIndex),
 		bigintLits:   make(map[bigintKey]TypeIndex),
@@ -172,6 +217,51 @@ func (ta *TypeArena) Literal(t TypeIndex) *LiteralTypeSoa { return &ta.pLiteral[
 func (ta *TypeArena) UnionMembers(t TypeIndex) []TypeIndex {
 	u := ta.pUnion[ta.Types[t].Payload]
 	return ta.TypeLists[u.Start : u.Start+u.Count]
+}
+
+// NewObjectType creates an unresolved structured type owned by symbol.
+func (ta *TypeArena) NewObjectType(objectFlags checker.ObjectFlags, symbol SymbolRef) TypeIndex {
+	p := uint32(len(ta.pObject))
+	ta.pObject = append(ta.pObject, ObjectTypeSoa{})
+	t := ta.newType(checker.TypeFlagsObject, objectFlags, typeKindObject, p)
+	ta.Types[t].Symbol = symbol
+	return t
+}
+
+// Object returns a structured type's payload. The pointer is only valid
+// until the next pObject append (callers must not hold it across NewObjectType).
+func (ta *TypeArena) Object(t TypeIndex) *ObjectTypeSoa { return &ta.pObject[ta.Types[t].Payload] }
+
+// IsObject reports whether t is a structured object type.
+func (ta *TypeArena) IsObject(t TypeIndex) bool { return ta.Types[t].Kind == typeKindObject }
+
+// Props returns a resolved object type's properties.
+func (ta *TypeArena) Props(t TypeIndex) []SymbolRef {
+	o := ta.Object(t)
+	return ta.PropLists[o.PropsStart : o.PropsStart+o.PropsCount]
+}
+
+// CallSignatures / ConstructSignatures return a resolved object type's signatures.
+func (ta *TypeArena) CallSignatures(t TypeIndex) []SigIndex {
+	o := ta.Object(t)
+	return ta.SigLists[o.CallStart : o.CallStart+o.CallCount]
+}
+
+func (ta *TypeArena) ConstructSignatures(t TypeIndex) []SigIndex {
+	o := ta.Object(t)
+	return ta.SigLists[o.CtorStart : o.CtorStart+o.CtorCount]
+}
+
+// IndexInfos returns a resolved object type's index signatures.
+func (ta *TypeArena) IndexInfos(t TypeIndex) []IndexInfoSoa {
+	o := ta.Object(t)
+	return ta.IndexInfoList[o.IndexStart : o.IndexStart+o.IndexCount]
+}
+
+// SigParams returns a signature's parameter symbols.
+func (ta *TypeArena) SigParams(s SigIndex) []SymbolRef {
+	sig := &ta.Sigs[s]
+	return ta.ParamLists[sig.ParamStart : sig.ParamStart+sig.ParamCount]
 }
 
 // IsUnsupported reports whether t is outside the ported scope, with the

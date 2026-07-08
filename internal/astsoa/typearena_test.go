@@ -280,25 +280,9 @@ func TestTypeArenaLockstep(t *testing.T) {
 			ps, idxMaps := buildArenaProgram(t, p)
 			tr := NewTypeResolver(ps, p.Options())
 
-			compared, mismatches := 0, 0
-			skips := map[string]int{}
-			report := func(format string, args ...any) {
-				mismatches++
-				if mismatches <= 20 {
-					t.Errorf(format, args...)
-				}
-			}
+			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
 			check := func(what string, want *checker.Type, got TypeIndex) {
-				if reason, bad := tr.Arena().IsUnsupported(got); bad {
-					skips[reason]++
-					return
-				}
-				compared++
-				wd := descOracleType(want)
-				gd := descArenaType(tr.Arena(), got)
-				if wd != gd {
-					report("%s: oracle %s, arena %s", what, wd, gd)
-				}
+				cc.compare(what, want, got)
 			}
 
 			for fi, f := range p.GetSourceFiles() {
@@ -330,10 +314,10 @@ func TestTypeArenaLockstep(t *testing.T) {
 					}
 				}
 			}
-			if mismatches > 20 {
-				t.Errorf("... and %d more mismatches", mismatches-20)
+			if cc.mismatches > 20 {
+				t.Errorf("... and %d more mismatches", cc.mismatches-20)
 			}
-			t.Logf("%s: %d types compared, skips: %v", pc.name, compared, skips)
+			t.Logf("%s: %d types compared, skips: %v", pc.name, cc.compared, cc.skips)
 		})
 	}
 }
@@ -354,7 +338,10 @@ func TestTypeArenaPointerFree(t *testing.T) {
 			t.Errorf("%s: kind %v is not pointer-free", path, typ.Kind())
 		}
 	}
-	for _, p := range []any{TypeData{}, LiteralTypeSoa{}, UnionTypeSoa{}, IntrinsicTypeSoa{}, UnsupportedTypeSoa{}} {
+	for _, p := range []any{
+		TypeData{}, LiteralTypeSoa{}, UnionTypeSoa{}, IntrinsicTypeSoa{}, UnsupportedTypeSoa{},
+		ObjectTypeSoa{}, SignatureSoa{}, IndexInfoSoa{},
+	} {
 		typ := reflect.TypeOf(p)
 		check(t, typ, typ.Name())
 	}

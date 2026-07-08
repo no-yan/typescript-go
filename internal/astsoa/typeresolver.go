@@ -22,18 +22,30 @@ type TypeResolver struct {
 	aliases   map[SymbolRef]TypeIndex
 	resolving map[SymbolRef]bool
 	vars      map[SymbolRef]TypeIndex
+
+	// Declared/object type state (second slice).
+	declared    map[SymbolRef]TypeIndex
+	memberTypes map[SymbolRef]TypeIndex
+	sigOfDecl   map[NodeRef]SigIndex
+	emptyObject TypeIndex
+
+	strictNullChecks bool
 }
 
 func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeResolver {
 	return &TypeResolver{
-		ps:        ps,
-		ta:        NewTypeArena(ps),
-		options:   options,
-		resolvers: make([]*NameResolver, len(ps.Files)),
-		typeNodes: make(map[NodeRef]TypeIndex),
-		aliases:   make(map[SymbolRef]TypeIndex),
-		resolving: make(map[SymbolRef]bool),
-		vars:      make(map[SymbolRef]TypeIndex),
+		ps:               ps,
+		ta:               NewTypeArena(ps),
+		options:          options,
+		resolvers:        make([]*NameResolver, len(ps.Files)),
+		typeNodes:        make(map[NodeRef]TypeIndex),
+		aliases:          make(map[SymbolRef]TypeIndex),
+		resolving:        make(map[SymbolRef]bool),
+		vars:             make(map[SymbolRef]TypeIndex),
+		declared:         make(map[SymbolRef]TypeIndex),
+		memberTypes:      make(map[SymbolRef]TypeIndex),
+		sigOfDecl:        make(map[NodeRef]SigIndex),
+		strictNullChecks: options.GetStrictOptionValue(options.StrictNullChecks),
 	}
 }
 
@@ -113,6 +125,8 @@ func (tr *TypeResolver) typeFromTypeNodeWorker(nr NodeRef) TypeIndex {
 		return tr.TypeFromTypeNode(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedTypeNode(nr.Node).Type})
 	case ast.KindTypeReference:
 		return tr.typeFromTypeReference(nr)
+	case ast.KindTypeLiteral, ast.KindFunctionType, ast.KindConstructorType:
+		return tr.typeOfObjectNode(nr)
 	}
 	return ta.Unsupported("typenode:" + a.Kind(nr.Node).String())
 }
@@ -136,6 +150,10 @@ func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 	switch {
 	case flags&ast.SymbolFlagsAlias != 0:
 		return tr.ta.Unsupported("import-alias")
+	case flags&ast.SymbolFlagsClass != 0:
+		return tr.ta.Unsupported("class-declared-type")
+	case flags&ast.SymbolFlagsInterface != 0:
+		return tr.DeclaredTypeOfInterface(sym)
 	case flags&ast.SymbolFlagsTypeAlias != 0:
 		return tr.declaredTypeOfAlias(sym)
 	}
