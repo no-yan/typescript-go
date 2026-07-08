@@ -653,6 +653,65 @@ func TestExprFlowCorpusLockstep(t *testing.T) {
 	}
 }
 
+// TestExprFlowLoopCacheDiscipline pins the oracle's flow-loop cache rule:
+// expression types computed while a loop analysis is in progress are based
+// on incomplete loop types and must not be cached. The after-loop site is
+// evaluated first (its loop analysis visits the self-referential comma
+// operand mid-loop); the operand site is then compared directly — a stale
+// incomplete cache surfaces as a mismatch here.
+func TestExprFlowLoopCacheDiscipline(t *testing.T) {
+	pc := programCase{
+		name:   "loop-cache",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"lc.ts": `declare const c: boolean;
+let a: 1 | "s" | true = true;
+while (c) {
+	a = (a, 1);
+}
+const after = a;
+`,
+		},
+	}
+	p, c, done := buildOracle(t, pc)
+	defer done()
+	ps, idxMaps := buildArenaProgram(t, p)
+	tr := NewTypeResolver(ps, p.Options())
+	ec := NewExprChecker(tr)
+	cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
+
+	var afterSite, commaLeftSite *ast.Node
+	f := p.GetSourceFiles()[0]
+	var walk func(n *ast.Node) bool
+	walk = func(n *ast.Node) bool {
+		if n.Kind == ast.KindIdentifier && n.Text() == "a" && ast.IsExpressionNode(n) {
+			if ast.IsVariableDeclaration(n.Parent) {
+				afterSite = n
+			}
+			if ast.IsBinaryExpression(n.Parent) && n.Parent.AsBinaryExpression().Left == n &&
+				n.Parent.AsBinaryExpression().OperatorToken.Kind == ast.KindCommaToken {
+				commaLeftSite = n
+			}
+		}
+		n.ForEachChild(walk)
+		return false
+	}
+	f.AsNode().ForEachChild(walk)
+	if afterSite == nil || commaLeftSite == nil {
+		t.Fatalf("probe sites not found")
+	}
+	aid := ArenaId(1)
+	idx := idxMaps[aid]
+	for _, n := range []*ast.Node{afterSite, commaLeftSite} {
+		got := ec.CheckExpression(NodeRef{Arena: aid, Node: idx[n]})
+		if _, bad := tr.Arena().IsUnsupported(got); !bad {
+			got = tr.Arena().GetRegularTypeOfLiteralType(got)
+		}
+		cc.compare(fmt.Sprintf("lc.ts: %q at %v", n.Text(), n.Loc), c.GetTypeAtLocation(n), got)
+	}
+	t.Logf("loop-cache: %d compared, skips: %v", cc.compared, cc.skips)
+}
+
 func runFlowLockstep(t *testing.T, cases []programCase) {
 	t.Helper()
 	for _, pc := range cases {
