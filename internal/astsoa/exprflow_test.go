@@ -434,6 +434,28 @@ function s3(z: number | string) {
 	}
 	const zAfter = z;
 }
+function s4(x: "a" | "b") {
+	let y: string | number = "s";
+	switch (x) {
+	case "a":
+		return;
+	case "b":
+		return;
+	}
+	y = 1;
+	const afterUnreachableAssign = y;
+}
+function s5(x: "a" | "b" | "c") {
+	let y: string | number = "s";
+	switch (x) {
+	case "a":
+		return;
+	case "b":
+		return;
+	}
+	y = 1;
+	const afterReachableAssign = y;
+}
 `,
 		},
 	},
