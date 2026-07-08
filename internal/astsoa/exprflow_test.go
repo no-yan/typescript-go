@@ -59,7 +59,7 @@ if (lit) {
 	},
 	{
 		name:   "flow-truthiness-loose",
-		config: `"noLib": true, "target": "es2020"`,
+		config: `"noLib": true, "target": "es2020", "strict": false`,
 		files: map[string]string{
 			"trl.ts": `interface Box { a: number }
 let o: Box | null = null;
@@ -228,11 +228,177 @@ const afterInit = uninit;
 	},
 }
 
+// flowCasesB exercise slice B: typeof, equality, optional-chain containment,
+// and discriminant-property narrowing.
+var flowCasesB = []programCase{
+	{
+		name:   "flow-typeof",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"to.ts": `function t1(x: string | number, y: string | undefined, z: number | null | boolean) {
+	if (typeof x === "string") {
+		const s = x;
+	} else {
+		const n = x;
+	}
+	if (typeof y !== "undefined") {
+		const defined = y;
+	}
+	if (typeof z == "number") {
+		const num = z;
+	} else {
+		const rest = z;
+	}
+	if ("boolean" === typeof z) {
+		const b = z;
+	}
+	const anyv = 1 as any;
+	if (typeof anyv === "string") {
+		const anyNarrow = anyv;
+	}
+}
+interface FnBox { f: number }
+function t2(g: FnBox | (() => void) | string) {
+	if (typeof g === "function") {
+		const fn = g;
+	}
+	if (typeof g === "object") {
+		const ob = g;
+	}
+	if (typeof g === "symbol") {
+		const sym = g;
+	}
+}
+`,
+		},
+	},
+	{
+		name:   "flow-typeof-loose",
+		config: `"noLib": true, "target": "es2020", "strict": false`,
+		files: map[string]string{
+			"tol.ts": `function t3(x: string | number | null) {
+	if (typeof x === "string") {
+		const s = x;
+	} else {
+		const rest = x;
+	}
+	if (typeof x === "object") {
+		const objOrNull = x;
+	}
+}
+`,
+		},
+	},
+	{
+		name:   "flow-equality",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"eq.ts": `function e1(x: 1 | 2 | "a", y: string | null, z: number | undefined, w: string | null | undefined) {
+	if (x === 1) {
+		const one = x;
+	} else {
+		const notOne = x;
+	}
+	if (x !== "a") {
+		const numOnly = x;
+	}
+	if (y === null) {
+		const isNull = y;
+	} else {
+		const notNull = y;
+	}
+	if (z !== undefined) {
+		const num = z;
+	}
+	if (w == null) {
+		const nullish = w;
+	} else {
+		const defined = w;
+	}
+	const k: 1 | 2 = 1;
+	if (x === k) {
+		const viaVar = x;
+	}
+	if (1 === x) {
+		const reversed = x;
+	}
+}
+function e2(s: string, lit: "a" | "b") {
+	if (s === "hello") {
+		const hello = s;
+	}
+	if (lit === "a") {
+		const isA = lit;
+	} else {
+		const isB = lit;
+	}
+}
+`,
+		},
+	},
+	{
+		name:   "flow-equality-loose",
+		config: `"noLib": true, "target": "es2020", "strict": false`,
+		files: map[string]string{
+			"eql.ts": `function e3(x: 1 | 2 | "a", y: string | null) {
+	if (x == 1) {
+		const one = x;
+	}
+	if (y != null) {
+		const nn = y;
+	}
+}
+`,
+		},
+	},
+	{
+		name:   "flow-discriminant",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"disc.ts": `interface Circle { kind: "circle"; radius: number }
+interface Square { kind: "square"; side: number }
+interface Grow { kind: "grow"; rate: number }
+type Shape = Circle | Square | Grow;
+function area(s: Shape) {
+	if (s.kind === "circle") {
+		const c = s;
+	} else {
+		const notC = s;
+	}
+	const k = s.kind;
+	if (k === "square") {
+		const sq = s;
+	}
+}
+interface OnFlag { on: true; v: number }
+interface OffFlag { on: false; w: string }
+function flag(f: OnFlag | OffFlag) {
+	if (f.on) {
+		const yes = f;
+	} else {
+		const no = f;
+	}
+	if (f.on === true) {
+		const eq = f;
+	}
+}
+interface WithOpt { tag: "a"; p?: number }
+interface Other { tag: "b" }
+function opt(o: WithOpt | Other | null) {
+	if (o?.tag === "a") {
+		const chained = o;
+	}
+}
+`,
+		},
+	},
+}
+
 // TestExprFlowLockstep drives the flow-narrowing lockstep: for every value
 // identifier the arena result (flow-narrowed) must match the oracle's
 // GetTypeAtLocation; Unsupported markers are declared skips.
 func TestExprFlowLockstep(t *testing.T) {
-	runFlowLockstep(t, flowCasesA)
+	runFlowLockstep(t, append(flowCasesA, flowCasesB...))
 }
 
 func runFlowLockstep(t *testing.T, cases []programCase) {

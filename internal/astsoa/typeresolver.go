@@ -45,9 +45,11 @@ type TypeResolver struct {
 }
 
 func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeResolver {
+	ta := NewTypeArena(ps)
+	ta.strictNullChecks = options.GetStrictOptionValue(options.StrictNullChecks)
 	return &TypeResolver{
 		ps:               ps,
-		ta:               NewTypeArena(ps),
+		ta:               ta,
 		options:          options,
 		resolvers:        make([]*NameResolver, len(ps.Files)),
 		typeNodes:        make(map[NodeRef]TypeIndex),

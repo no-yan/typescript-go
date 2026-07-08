@@ -196,6 +196,10 @@ type TypeArena struct {
 	unions     map[uint64][]TypeIndex
 	unsupp     map[GStrIndex]TypeIndex
 
+	// strictNullChecks mirrors the checker option: outside strict mode,
+	// union construction drops nullable members (checker.addTypeToUnion).
+	strictNullChecks bool
+
 	// Instantiation caches (integer keys — noscan buckets, mirroring the
 	// checker's per-target instantiations maps keyed by type-list hashes).
 	// Values are candidate lists; hash collisions resolve by comparing spans.
@@ -523,6 +527,12 @@ func (ta *TypeArena) GetUnionType(types []TypeIndex) TypeIndex {
 		set = ta.removeRedundantLiteralTypes(set, includes)
 	}
 	if len(set) == 0 {
+		if !ta.strictNullChecks && includes&checker.TypeFlagsNullable != 0 {
+			if includes&checker.TypeFlagsUndefined != 0 {
+				return ta.UndefinedType
+			}
+			return ta.NullType
+		}
 		return ta.NeverType
 	}
 	if len(set) == 1 {
@@ -581,6 +591,13 @@ func (ta *TypeArena) addTypeToUnion(set []TypeIndex, includes checker.TypeFlags,
 	includes |= flags & checker.TypeFlagsIncludesMask
 	if t == ta.ErrorType {
 		includes |= checker.TypeFlagsIncludesError
+	}
+	// Outside strict mode nullable members are recorded in includes only
+	// (the checker drops them from the set; the arena has no widening
+	// variants, so every nullable is non-widening).
+	if !ta.strictNullChecks && flags&checker.TypeFlagsNullable != 0 {
+		includes |= checker.TypeFlagsIncludesNonWideningType
+		return set, includes
 	}
 	// Sorted insert by TypeIndex (creation order) — the arena analogue of
 	// the checker's CompareTypes(id) ordering; lockstep compares as sets.

@@ -127,7 +127,11 @@ func (ec *ExprChecker) narrowTypeByOptionality(f *flowState, t TypeIndex, expr N
 		}
 		return adjusted
 	}
-	return ec.discriminantOrUnchanged(f, t, expr)
+	factsForDiscriminant := checker.TypeFactsEQUndefinedOrNull
+	if assumePresent {
+		factsForDiscriminant = checker.TypeFactsNEUndefinedOrNull
+	}
+	return ec.discriminantWithFacts(f, t, expr, factsForDiscriminant)
 }
 
 func (ec *ExprChecker) narrowTypeByTruthiness(f *flowState, t TypeIndex, expr NodeIndex, assumeTrue bool) TypeIndex {
@@ -160,75 +164,32 @@ func (ec *ExprChecker) narrowTypeByTruthiness(f *flowState, t TypeIndex, expr No
 			t = adjusted
 		}
 	}
-	return ec.discriminantOrUnchanged(f, t, expr)
+	factsForDiscriminant := checker.TypeFactsFalsy
+	if assumeTrue {
+		factsForDiscriminant = checker.TypeFactsTruthy
+	}
+	return ec.discriminantWithFacts(f, t, expr, factsForDiscriminant)
 }
 
-// discriminantOrUnchanged returns t unchanged unless the expression is a
-// discriminant-property candidate for the reference, which is slice-B
-// machinery.
-func (ec *ExprChecker) discriminantOrUnchanged(f *flowState, t TypeIndex, expr NodeIndex) TypeIndex {
+// discriminantWithFacts applies discriminant-property narrowing (when the
+// expression is a candidate access for the reference) with a facts filter,
+// mirroring the truthiness/optionality discriminant callbacks.
+func (ec *ExprChecker) discriminantWithFacts(f *flowState, t TypeIndex, expr NodeIndex, facts checker.TypeFacts) TypeIndex {
 	ta := ec.arena()
-	candidate, ok := ec.hasDiscriminantCandidate(f, t, expr)
+	access, ok := ec.getDiscriminantPropertyAccess(f, t, expr)
 	if !ok {
 		return ta.Unsupported("flow:discriminant-detect")
 	}
-	if candidate {
-		return ta.Unsupported("flow:discriminant")
+	if access == 0 {
+		return t
 	}
-	return t
-}
-
-// hasDiscriminantCandidate mirrors getDiscriminantPropertyAccess's candidate
-// detection (getCandidateDiscriminantPropertyAccess) without the
-// isDiscriminantProperty relation: any candidate is reported to the caller,
-// which treats the site as out of scope.
-func (ec *ExprChecker) hasDiscriminantCandidate(f *flowState, computedType TypeIndex, expr NodeIndex) (bool, bool) {
-	ta := ec.arena()
-	a := ec.tr.fileArena(f.aid)
-	if ta.Flags(f.declaredType)&checker.TypeFlagsUnion == 0 && ta.Flags(computedType)&checker.TypeFlagsUnion == 0 {
-		return false, true
-	}
-	switch a.Kind(expr) {
-	case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression:
-		var inner NodeIndex
-		if a.Kind(expr) == ast.KindPropertyAccessExpression {
-			inner = a.AsPropertyAccessExpression(expr).Expression
-		} else {
-			inner = a.AsElementAccessExpression(expr).Expression
+	return ec.narrowTypeByDiscriminant(f, t, access, func(pt TypeIndex) TypeIndex {
+		filtered, ok := ec.getTypeWithFacts(pt, facts)
+		if !ok {
+			return ta.Unsupported("facts:filter")
 		}
-		return ec.isMatchingReference(f.aid, f.reference, inner)
-	case ast.KindIdentifier:
-		sym := ec.resolvedRef(f.aid, expr)
-		if sym.Sym == 0 || !ec.isConstantVariableRef(sym) {
-			return false, true
-		}
-		decl := ec.valueDeclOf(sym)
-		if decl.Node == 0 || decl.Arena != f.aid {
-			return false, true
-		}
-		da := ec.tr.fileArena(decl.Arena)
-		switch da.Kind(decl.Node) {
-		case ast.KindVariableDeclaration:
-			init := da.AsVariableDeclaration(decl.Node).Initializer
-			if init == 0 {
-				return false, true
-			}
-			if k := da.Kind(init); k != ast.KindPropertyAccessExpression && k != ast.KindElementAccessExpression {
-				return false, true
-			}
-			var inner NodeIndex
-			if da.Kind(init) == ast.KindPropertyAccessExpression {
-				inner = da.AsPropertyAccessExpression(init).Expression
-			} else {
-				inner = da.AsElementAccessExpression(init).Expression
-			}
-			return ec.isMatchingReference(f.aid, f.reference, inner)
-		case ast.KindBindingElement:
-			// `const { kind: x } = obj` aliasing is unported.
-			return false, false
-		}
-	}
-	return false, true
+		return filtered
+	})
 }
 
 func (ec *ExprChecker) narrowTypeByCallExpression(f *flowState, t TypeIndex, call NodeIndex, assumeTrue bool) TypeIndex {
@@ -303,10 +264,8 @@ func (ec *ExprChecker) narrowTypeByBinaryExpression(f *flowState, t TypeIndex, e
 	return t
 }
 
-// narrowTypeByEqualityLike implements the ==/!=/===/!== arm's reference
-// involvement analysis. Actual equality narrowing is slice B: any involved
-// pattern resolves to an Unsupported marker; uninvolved comparisons pass
-// through, and boolean-literal comparisons recurse like the oracle.
+// narrowTypeByEqualityLike ports the ==/!=/===/!== arm of
+// narrowTypeByBinaryExpression, in the oracle's clause order.
 func (ec *ExprChecker) narrowTypeByEqualityLike(f *flowState, t TypeIndex, expr NodeIndex, assumeTrue bool) TypeIndex {
 	ta := ec.arena()
 	a := ec.tr.fileArena(f.aid)
@@ -316,39 +275,44 @@ func (ec *ExprChecker) narrowTypeByEqualityLike(f *flowState, t TypeIndex, expr 
 	right := ec.getReferenceCandidate(f.aid, bin.Right)
 
 	if a.Kind(left) == ast.KindTypeOfExpression && isStringLiteralLikeKind(a.Kind(right)) {
-		return ec.narrowTypeByTypeofDetect(f, t, left)
+		return ec.narrowTypeByTypeof(f, t, left, operator, right, assumeTrue)
 	}
 	if a.Kind(right) == ast.KindTypeOfExpression && isStringLiteralLikeKind(a.Kind(left)) {
-		return ec.narrowTypeByTypeofDetect(f, t, right)
+		return ec.narrowTypeByTypeof(f, t, right, operator, left, assumeTrue)
 	}
-	for _, side := range [2]NodeIndex{left, right} {
-		match, ok := ec.isMatchingReference(f.aid, f.reference, side)
-		if !ok {
-			return ta.Unsupported("flow:matching-reference")
-		}
-		if match {
-			return ta.Unsupported("flow:equality")
-		}
+	if match, ok := ec.isMatchingReference(f.aid, f.reference, left); !ok {
+		return ta.Unsupported("flow:matching-reference")
+	} else if match {
+		return ec.narrowTypeByEquality(f, t, operator, bin.Right, assumeTrue)
+	}
+	if match, ok := ec.isMatchingReference(f.aid, f.reference, right); !ok {
+		return ta.Unsupported("flow:matching-reference")
+	} else if match {
+		return ec.narrowTypeByEquality(f, t, operator, bin.Left, assumeTrue)
 	}
 	if ec.tr.strictNullChecks {
-		for _, side := range [2]NodeIndex{left, right} {
-			chained, ok := ec.optionalChainContainsReference(f.aid, side, f.reference)
-			if !ok {
-				return ta.Unsupported("flow:matching-reference")
-			}
-			if chained {
-				return ta.Unsupported("flow:equality")
-			}
+		if chained, ok := ec.optionalChainContainsReference(f.aid, left, f.reference); !ok {
+			return ta.Unsupported("flow:matching-reference")
+		} else if chained {
+			t = ec.narrowTypeByOptionalChainContainment(f, t, operator, bin.Right, assumeTrue)
+		} else if chained, ok := ec.optionalChainContainsReference(f.aid, right, f.reference); !ok {
+			return ta.Unsupported("flow:matching-reference")
+		} else if chained {
+			t = ec.narrowTypeByOptionalChainContainment(f, t, operator, bin.Left, assumeTrue)
+		}
+		if _, bad := ta.IsUnsupported(t); bad {
+			return t
 		}
 	}
-	for _, side := range [2]NodeIndex{left, right} {
-		candidate, ok := ec.hasDiscriminantCandidate(f, t, side)
-		if !ok {
-			return ta.Unsupported("flow:discriminant-detect")
-		}
-		if candidate {
-			return ta.Unsupported("flow:discriminant")
-		}
+	if access, ok := ec.getDiscriminantPropertyAccess(f, t, left); !ok {
+		return ta.Unsupported("flow:discriminant-detect")
+	} else if access != 0 {
+		return ec.narrowTypeByDiscriminantProperty(f, t, access, operator, bin.Right, assumeTrue)
+	}
+	if access, ok := ec.getDiscriminantPropertyAccess(f, t, right); !ok {
+		return ta.Unsupported("flow:discriminant-detect")
+	} else if access != 0 {
+		return ec.narrowTypeByDiscriminantProperty(f, t, access, operator, bin.Left, assumeTrue)
 	}
 	for _, pair := range [2][2]NodeIndex{{left, right}, {right, left}} {
 		ctor, ok := ec.isMatchingConstructorReference(f, pair[0])
@@ -373,32 +337,6 @@ func (ec *ExprChecker) narrowTypeByBooleanComparison(f *flowState, t TypeIndex, 
 	assumeTrue = (assumeTrue != (a.Kind(boolValue) == ast.KindTrueKeyword)) !=
 		(operator == ast.KindEqualsEqualsToken || operator == ast.KindEqualsEqualsEqualsToken)
 	return ec.narrowType(f, t, expr, assumeTrue)
-}
-
-// narrowTypeByTypeofDetect: typeof narrowing is slice B; only conditions
-// whose typeof target (or optional chain / discriminant) involves the
-// reference are out of scope.
-func (ec *ExprChecker) narrowTypeByTypeofDetect(f *flowState, t TypeIndex, typeofExpr NodeIndex) TypeIndex {
-	ta := ec.arena()
-	a := ec.tr.fileArena(f.aid)
-	target := ec.getReferenceCandidate(f.aid, a.AsTypeOfExpression(typeofExpr).Expression)
-	match, ok := ec.isMatchingReference(f.aid, f.reference, target)
-	if !ok {
-		return ta.Unsupported("flow:matching-reference")
-	}
-	if match {
-		return ta.Unsupported("flow:typeof")
-	}
-	if ec.tr.strictNullChecks {
-		chained, ok := ec.optionalChainContainsReference(f.aid, target, f.reference)
-		if !ok {
-			return ta.Unsupported("flow:matching-reference")
-		}
-		if chained {
-			return ta.Unsupported("flow:typeof")
-		}
-	}
-	return ec.discriminantOrUnchanged(f, t, target)
 }
 
 func (ec *ExprChecker) narrowTypeByInstanceofDetect(f *flowState, t TypeIndex, expr NodeIndex) TypeIndex {

@@ -326,16 +326,6 @@ func (ec *ExprChecker) getUnionTypeSubtype(types []TypeIndex) TypeIndex {
 	}
 	set := ta.UnionMembers(flat)
 
-	objects := 0
-	for _, m := range set {
-		if ta.IsObject(m) || ta.IsTypeParameter(m) || ta.Flags(m)&checker.TypeFlagsIntersection != 0 {
-			objects++
-		}
-	}
-	if objects > 1 {
-		return ta.Unsupported("union:subtype-structured")
-	}
-
 	var kept []TypeIndex
 	for i, t := range set {
 		redundant := false
@@ -397,6 +387,52 @@ func (ec *ExprChecker) isSubtypeOfApprox(s, t TypeIndex) (bool, bool) {
 	// an object type is never a subtype of a primitive.
 	if ta.IsObject(s) && tf&prim != 0 {
 		return false, true
+	}
+	// null/undefined against object-like targets: decidable in both modes.
+	if sf&checker.TypeFlagsNullable != 0 && (ta.IsObject(t) || tf&checker.TypeFlagsNonPrimitive != 0) {
+		return !ec.tr.strictNullChecks, true
+	}
+	if ta.IsObject(s) && ta.IsObject(t) {
+		return ec.disproveObjectSubtype(s, t)
+	}
+	return false, false
+}
+
+// disproveObjectSubtype applies the sound object-object refutations: a
+// required property of t missing from s, or a shared property whose types
+// are provably non-assignable (the discriminated-union case). Anything else
+// still needs the full structural relation and reports not-ported.
+func (ec *ExprChecker) disproveObjectSubtype(s, t TypeIndex) (bool, bool) {
+	ta := ec.arena()
+	ec.tr.ResolveMembers(s)
+	ec.tr.ResolveMembers(t)
+	for _, tp := range ta.Props(t) {
+		name := ec.ps.nameOf(tp)
+		var sp SymbolRef
+		for _, p := range ta.Props(s) {
+			if ec.ps.nameOf(p) == name {
+				sp = p
+				break
+			}
+		}
+		if sp.Sym == 0 {
+			if ec.ps.FlagsOf(tp)&ast.SymbolFlagsOptional == 0 {
+				return false, true
+			}
+			continue
+		}
+		spt := ec.tr.TypeOfSymbol(sp)
+		tpt := ec.tr.TypeOfSymbol(tp)
+		if _, bad := ta.IsUnsupported(spt); bad {
+			continue
+		}
+		if _, bad := ta.IsUnsupported(tpt); bad {
+			continue
+		}
+		assignable, ok := ec.isAssignableApprox(spt, tpt)
+		if ok && !assignable {
+			return false, true
+		}
 	}
 	return false, false
 }
