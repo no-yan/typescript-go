@@ -122,11 +122,21 @@ func (ec *ExprChecker) narrowTypeOfIdentifier(nr NodeRef, sym SymbolRef, twin Sy
 	immediateDeclaration := decl
 
 	// getNarrowedTypeOfSymbol's binding-element and function-expression
-	// pseudo-reference narrowing is unported.
+	// pseudo-reference narrowing is unported, as is contextual typing of
+	// unannotated parameters of function expressions and object methods.
 	if decl.Node != 0 {
 		da := ec.tr.fileArena(decl.Arena)
 		if da.Kind(decl.Node) == ast.KindBindingElement {
 			return ta.Unsupported("flow:binding-element")
+		}
+		if da.Kind(decl.Node) == ast.KindParameter && da.AsParameterDeclaration(decl.Node).Type == 0 {
+			fn := ec.functionOrSourceFileAncestor(decl.Arena, da.Parent(decl.Node))
+			if fn != 0 {
+				switch da.Kind(fn) {
+				case ast.KindFunctionExpression, ast.KindArrowFunction, ast.KindMethodDeclaration:
+					return ta.Unsupported("flow:contextual-param")
+				}
+			}
 		}
 	}
 

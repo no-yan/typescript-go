@@ -56,7 +56,7 @@ type ExprChecker struct {
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {
 	ta := tr.ta
-	return &ExprChecker{
+	ec := &ExprChecker{
 		tr: tr, ps: tr.ps, exprTypes: map[NodeRef]TypeIndex{},
 		flowLoopCache:        map[flowLoopKey]TypeIndex{},
 		flowReachable:        map[flowRef]bool{},
@@ -70,6 +70,10 @@ func NewExprChecker(tr *TypeResolver) *ExprChecker {
 		silentNeverType:      ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 		unreachableNeverType: ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 	}
+	// Initializer types now flow through the expression checker
+	// (getTypeOfExpression), including narrowing.
+	tr.exprChecker = ec.CheckExpression
+	return ec
 }
 
 func (ec *ExprChecker) arena() *TypeArena { return ec.tr.ta }
@@ -81,7 +85,12 @@ func (ec *ExprChecker) CheckExpression(nr NodeRef) TypeIndex {
 		return t
 	}
 	t := ec.checkExpressionWorker(nr)
-	ec.exprTypes[nr] = t
+	// Types computed while a flow loop is being analyzed may be based on
+	// incomplete loop types; the oracle discards its flowTypeCache for the
+	// duration (getTypeAtFlowLoopLabel), so they must not stick here either.
+	if len(ec.flowLoopStack) == 0 {
+		ec.exprTypes[nr] = t
+	}
 	return t
 }
 

@@ -276,8 +276,10 @@ func (ec *ExprChecker) narrowTypeByTypeFacts(t TypeIndex, implied impliedTypeKin
 	mapped, ok := ec.mapTypeOK(t, func(m TypeIndex) (TypeIndex, bool) {
 		mf := ta.Flags(m)
 		if mf&checker.TypeFlagsAnyOrUnknown != 0 {
-			// any/unknown relate to every implied type and carry all facts.
-			return m, true
+			// The strict subtype relation has no any-source shortcut, so the
+			// oracle reaches isTypeSubtypeOf(implied, any/unknown) and
+			// returns the implied type.
+			return ec.impliedTypeIndex(implied)
 		}
 		related, ok := ec.relatedToImpliedType(m, implied)
 		if !ok {
@@ -326,6 +328,31 @@ func (ec *ExprChecker) narrowTypeByTypeFacts(t TypeIndex, implied impliedTypeKin
 		return ta.Unsupported("flow:typeof-facts")
 	}
 	return mapped
+}
+
+// impliedTypeIndex resolves an implied kind to its arena type; the Function
+// stand-in has no arena representation (globalFunctionType) and bails.
+func (ec *ExprChecker) impliedTypeIndex(implied impliedTypeKind) (TypeIndex, bool) {
+	ta := ec.arena()
+	switch implied {
+	case impliedString:
+		return ta.StringType, true
+	case impliedNumber:
+		return ta.NumberType, true
+	case impliedBigInt:
+		return ta.BigintType, true
+	case impliedBoolean:
+		return ta.BooleanType, true
+	case impliedSymbol:
+		return ta.ESSymbolType, true
+	case impliedNonPrimitive:
+		return ta.NonPrimitiveType, true
+	case impliedNull:
+		return ta.NullType, true
+	case impliedUndefined:
+		return ta.UndefinedType, true
+	}
+	return 0, false
 }
 
 // relatedToImpliedType approximates isTypeRelatedTo(m, implied,

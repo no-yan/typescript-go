@@ -8,6 +8,8 @@ package astsoa
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -567,6 +569,88 @@ function ik2(y: MaybeOpt | Fixed) {
 func TestExprFlowLockstep(t *testing.T) {
 	cases := append(append(append([]programCase{}, flowCasesA...), flowCasesB...), flowCasesC...)
 	runFlowLockstep(t, cases)
+}
+
+// TestExprFlowCorpusLockstep drives the flow-narrowing lockstep over real
+// compiler sources: every value-identifier site either matches the oracle's
+// GetTypeAtLocation structurally or resolves to a declared Unsupported skip.
+// It also reports how many oracle-narrowed sites (the
+// TestNarrowingImpactMeasure population) are now verified.
+func TestExprFlowCorpusLockstep(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short mode")
+	}
+	for _, file := range []string{"scanner.ts", "binder.ts"} {
+		t.Run(file, func(t *testing.T) {
+			text, err := os.ReadFile(filepath.Join("..", "..", "_submodules", "TypeScript", "src", "compiler", file))
+			if err != nil {
+				t.Skipf("submodule source unavailable: %v", err)
+			}
+			pc := programCase{
+				name:   file,
+				config: `"noLib": true, "target": "es2020"`,
+				files:  map[string]string{file: string(text)},
+			}
+			p, c, done := buildOracle(t, pc)
+			defer done()
+			ps, idxMaps := buildArenaProgram(t, p)
+			tr := NewTypeResolver(ps, p.Options())
+			ec := NewExprChecker(tr)
+
+			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
+			sites, aliases, unresolved := 0, 0, 0
+			narrowedSites, narrowedCompared := 0, 0
+
+			for fi, f := range p.GetSourceFiles() {
+				aid := ArenaId(fi + 1)
+				idx := idxMaps[aid]
+				for n, i := range idx {
+					if n.Kind != ast.KindIdentifier || !ast.IsExpressionNode(n) {
+						continue
+					}
+					if ast.IsPropertyAccessExpression(n.Parent) && n.Parent.Name() == n {
+						continue
+					}
+					sym := c.ResolveName(n.Text(), n, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue, false)
+					switch {
+					case sym == nil:
+						unresolved++
+						continue
+					case sym.Flags&ast.SymbolFlagsAlias != 0:
+						aliases++
+						continue
+					}
+					sites++
+					if sym.Flags&ast.SymbolFlagsExportValue != 0 && sym.ExportSymbol != nil {
+						sym = sym.ExportSymbol
+					}
+					atLoc := c.GetTypeAtLocation(n)
+					narrowed := stripFresh(descOracleType(atLoc)) != stripFresh(descOracleType(c.GetTypeOfSymbol(sym)))
+					if narrowed {
+						narrowedSites++
+					}
+					got := ec.CheckExpression(NodeRef{Arena: aid, Node: i})
+					if _, bad := tr.Arena().IsUnsupported(got); !bad {
+						got = tr.Arena().GetRegularTypeOfLiteralType(got)
+						if narrowed {
+							narrowedCompared++
+						}
+					}
+					what := fmt.Sprintf("%s: %q at %v", f.FileName(), n.Text(), n.Loc)
+					cc.compare(what, atLoc, got)
+				}
+			}
+			if cc.mismatches > 20 {
+				t.Errorf("... and %d more mismatches", cc.mismatches-20)
+			}
+			skipTotal := 0
+			for _, n := range cc.skips {
+				skipTotal += n
+			}
+			t.Logf("%s: %d value-identifier sites (+%d alias, %d unresolved): %d compared, %d skipped; oracle-narrowed %d, of which %d verified; top skips: %v",
+				file, sites, aliases, unresolved, cc.compared, skipTotal, narrowedSites, narrowedCompared, cc.skips)
+		})
+	}
 }
 
 func runFlowLockstep(t *testing.T, cases []programCase) {

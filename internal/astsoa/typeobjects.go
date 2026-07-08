@@ -680,13 +680,28 @@ func (tr *TypeResolver) typeOfParameterWorker(sym SymbolRef) TypeIndex {
 		if p.DotDotDotToken != 0 {
 			return tr.ta.Unsupported("param:untyped-rest")
 		}
+		if p.Initializer != 0 {
+			// Unannotated initialized parameters infer the widened
+			// initializer type (getTypeForVariableLikeDeclaration).
+			init := tr.typeOfExpression(NodeRef{Arena: decl.Arena, Node: p.Initializer})
+			if _, bad := tr.ta.IsUnsupported(init); bad {
+				return init
+			}
+			if init == tr.ta.NullType || init == tr.ta.UndefinedType {
+				return tr.ta.Unsupported("param:nullish-init")
+			}
+			return tr.addOptionality(tr.ta.GetWidenedLiteralType(init), false, p.QuestionToken != 0)
+		}
 		return tr.addOptionality(tr.ta.AnyType, false, p.QuestionToken != 0)
 	}
 	t := tr.TypeFromTypeNode(NodeRef{Arena: decl.Arena, Node: p.Type})
 	if _, bad := tr.ta.IsUnsupported(t); bad {
 		return t
 	}
-	return tr.addOptionality(t, false, p.QuestionToken != 0 || p.Initializer != 0)
+	// isOptionalDeclaration: only the question token adds undefined; an
+	// initializer makes the parameter optional for calls but does not widen
+	// its declared type.
+	return tr.addOptionality(t, false, p.QuestionToken != 0)
 }
 
 // ── index infos (getIndexInfosOfIndexSymbol subset) ────────────────────────

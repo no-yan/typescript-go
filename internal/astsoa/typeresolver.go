@@ -14,6 +14,10 @@ import (
 // of scope constructs resolve to interned Unsupported markers, which the
 // lockstep tests count as skips.
 type TypeResolver struct {
+	// exprChecker is ExprChecker.CheckExpression once attached; nil keeps
+	// the literal-only fallback (pre-expression-slice consumers).
+	exprChecker func(NodeRef) TypeIndex
+
 	ps      *ProgramSymbols
 	ta      *TypeArena
 	options *core.CompilerOptions
@@ -272,7 +276,17 @@ func (tr *TypeResolver) declaredTypeOfAlias(sym SymbolRef) TypeIndex {
 
 // ── expressions (checkExpression literal subset) ───────────────────────────
 
+// exprChecker, when attached (NewExprChecker), replaces the literal-only
+// fallback below with the full expression checker — initializer types then
+// include flow narrowing, mirroring getTypeOfExpression.
 func (tr *TypeResolver) typeOfExpression(nr NodeRef) TypeIndex {
+	if tr.exprChecker != nil {
+		return tr.exprChecker(nr)
+	}
+	return tr.typeOfExpressionFallback(nr)
+}
+
+func (tr *TypeResolver) typeOfExpressionFallback(nr NodeRef) TypeIndex {
 	a := tr.fileArena(nr.Arena)
 	ta := tr.ta
 	switch a.Kind(nr.Node) {
@@ -306,7 +320,7 @@ func (tr *TypeResolver) typeOfExpression(nr NodeRef) TypeIndex {
 		}
 		return ta.Unsupported("expr:prefix-" + p.Operator.String())
 	case ast.KindParenthesizedExpression:
-		return tr.typeOfExpression(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedExpression(nr.Node).Expression})
+		return tr.typeOfExpressionFallback(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedExpression(nr.Node).Expression})
 	}
 	return ta.Unsupported("expr:" + a.Kind(nr.Node).String())
 }
@@ -327,6 +341,13 @@ func (tr *TypeResolver) TypeOfVariable(sym SymbolRef) TypeIndex {
 }
 
 func (tr *TypeResolver) typeOfVariableWorker(sym SymbolRef) TypeIndex {
+	if tr.resolving[sym] {
+		// checker reports a circularity error and falls back to anyType; the
+		// port surfaces the site as a skip.
+		return tr.ta.Unsupported("circular-init")
+	}
+	tr.resolving[sym] = true
+	defer delete(tr.resolving, sym)
 	decl := tr.ps.ValueDeclOf(sym)
 	if decl.Arena == 0 {
 		return tr.ta.Unsupported("no-value-decl")
