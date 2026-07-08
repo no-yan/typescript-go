@@ -398,7 +398,7 @@ func TestExprIdentifierLockstep(t *testing.T) {
 					}
 					what := fmt.Sprintf("%s: %q at %v", f.FileName(), n.Text(), n.Loc)
 					want := c.ResolveName(n.Text(), n, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue, false /*excludeGlobals*/)
-					got := ec.CheckExpression(NodeRef{Arena: aid, Node: i})
+					got := ec.declaredTypeOfIdentifier(NodeRef{Arena: aid, Node: i})
 					if want == nil {
 						if _, bad := tr.Arena().IsUnsupported(got); !bad {
 							cc.fail(what, "oracle unresolved, arena resolved a type")
@@ -414,6 +414,14 @@ func TestExprIdentifierLockstep(t *testing.T) {
 					}
 					declared := c.GetTypeOfSymbol(want)
 					cc.compare(what, declared, got)
+
+					// Flow layer: the full checkIdentifier result against the
+					// oracle's flow type (both regularized).
+					flowGot := ec.CheckExpression(NodeRef{Arena: aid, Node: i})
+					if _, bad := tr.Arena().IsUnsupported(flowGot); !bad {
+						flowGot = tr.Arena().GetRegularTypeOfLiteralType(flowGot)
+					}
+					cc.compare(what+" (flow)", c.GetTypeAtLocation(n), flowGot)
 
 					atLoc := c.GetTypeAtLocation(n)
 					if atLoc != declared {

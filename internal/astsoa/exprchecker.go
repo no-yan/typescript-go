@@ -24,10 +24,44 @@ type ExprChecker struct {
 	zeroType       TypeIndex
 	zeroBigInt     TypeIndex
 	emptyString    TypeIndex
+
+	// Flow narrowing state (ports of the checker fields of the same names).
+	sharedFlows       []sharedFlowEntry
+	flowLoopCache     map[flowLoopKey]TypeIndex
+	flowLoopStack     []flowLoopInfo
+	flowReachable     map[flowRef]bool
+	lastFlowNode      flowRef
+	lastFlowNodeOK    bool
+	lastFlowReachable bool
+	inlineLevel       int
+	freeFlowStates    []*flowState
+
+	// getResolvedSymbol memo: reference identity for isMatchingReference.
+	resolvedRefs map[NodeRef]SymbolRef
+
+	// markedAssignmentSymbolLinks / NodeCheckFlagsAssignmentsMarked.
+	lastAssignmentPos  map[SymbolRef]int32
+	definiteAssignment map[SymbolRef]bool
+	assignmentsMarked  map[NodeRef]struct{}
+
+	// Distinct never twins (identity matters to the flow algorithm).
+	silentNeverType      TypeIndex
+	unreachableNeverType TypeIndex
 }
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {
-	return &ExprChecker{tr: tr, ps: tr.ps, exprTypes: map[NodeRef]TypeIndex{}}
+	ta := tr.ta
+	return &ExprChecker{
+		tr: tr, ps: tr.ps, exprTypes: map[NodeRef]TypeIndex{},
+		flowLoopCache:        map[flowLoopKey]TypeIndex{},
+		flowReachable:        map[flowRef]bool{},
+		resolvedRefs:         map[NodeRef]SymbolRef{},
+		lastAssignmentPos:    map[SymbolRef]int32{},
+		definiteAssignment:   map[SymbolRef]bool{},
+		assignmentsMarked:    map[NodeRef]struct{}{},
+		silentNeverType:      ta.newIntrinsic(checker.TypeFlagsNever, "never"),
+		unreachableNeverType: ta.newIntrinsic(checker.TypeFlagsNever, "never"),
+	}
 }
 
 func (ec *ExprChecker) arena() *TypeArena { return ec.tr.ta }
@@ -147,15 +181,13 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	return ta.Unsupported("expr:" + a.Kind(nr.Node).String())
 }
 
-// checkIdentifier ports checker.checkIdentifier's declared-type path:
-// getResolvedSymbol → export-symbol jump → getTypeOfSymbol. Flow narrowing
-// (getNarrowedTypeOfSymbol / getFlowTypeOfReference) is the next slice; the
-// symbol-level lockstep compares against the oracle's declared type.
+// checkIdentifier ports checker.checkIdentifier: getResolvedSymbol →
+// export-symbol jump → declared type → getFlowTypeOfReference (exprflow.go).
+// Sites whose narrowing needs unported machinery resolve to Unsupported
+// markers, which the lockstep tests count as declared skips.
 func (ec *ExprChecker) checkIdentifier(nr NodeRef) TypeIndex {
-	a := ec.tr.fileArena(nr.Arena)
 	ta := ec.arena()
-	name := a.AsIdentifier(nr.Node).Text
-	sym := ec.tr.resolver(nr.Arena).ResolveRef(nr.Node, name, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue)
+	sym := ec.resolvedRef(nr.Arena, nr.Node)
 	if sym.Sym == 0 {
 		// checker: unknownSymbol → errorType.
 		return ta.Unsupported("expr:unresolved-name")
@@ -166,6 +198,31 @@ func (ec *ExprChecker) checkIdentifier(nr NodeRef) TypeIndex {
 	localOrExport := ec.getExportSymbolOfValueSymbolIfExported(sym)
 	if localOrExport == ec.ps.Undefined {
 		// checker preassigns undefinedSymbol's type at initialization.
+		return ta.UndefinedType
+	}
+	if ec.ps.FlagsOf(localOrExport)&ast.SymbolFlagsAlias != 0 {
+		return ta.Unsupported("expr:alias-ref")
+	}
+	t := ec.tr.TypeOfSymbol(localOrExport)
+	if _, bad := ta.IsUnsupported(t); bad {
+		return t
+	}
+	return ec.narrowTypeOfIdentifier(nr, sym, ec.exportTwin(sym), t)
+}
+
+// declaredTypeOfIdentifier is checkIdentifier's pre-narrowing result; the
+// symbol-level lockstep compares it against the oracle's GetTypeOfSymbol.
+func (ec *ExprChecker) declaredTypeOfIdentifier(nr NodeRef) TypeIndex {
+	ta := ec.arena()
+	sym := ec.resolvedRef(nr.Arena, nr.Node)
+	if sym.Sym == 0 {
+		return ta.Unsupported("expr:unresolved-name")
+	}
+	if sym == ArgumentsRef {
+		return ta.Unsupported("expr:arguments")
+	}
+	localOrExport := ec.getExportSymbolOfValueSymbolIfExported(sym)
+	if localOrExport == ec.ps.Undefined {
 		return ta.UndefinedType
 	}
 	if ec.ps.FlagsOf(localOrExport)&ast.SymbolFlagsAlias != 0 {
@@ -271,15 +328,22 @@ func (ec *ExprChecker) checkNonNullType(t TypeIndex) TypeIndex {
 	return t
 }
 
-// getExportSymbolOfValueSymbolIfExported mirrors the checker: jump to the
-// export-side twin of an exported value symbol, then merge.
-func (ec *ExprChecker) getExportSymbolOfValueSymbolIfExported(sym SymbolRef) SymbolRef {
+// exportTwin is the unmerged half of getExportSymbolOfValueSymbolIfExported:
+// the export-side twin of an exported value symbol. Flow analysis compares
+// these local identities (the oracle compares unmerged symbol pointers).
+func (ec *ExprChecker) exportTwin(sym SymbolRef) SymbolRef {
 	if sym.Arena != 0 && sym != ArgumentsRef && ec.ps.FlagsOf(sym)&ast.SymbolFlagsExportValue != 0 {
 		if es := ec.ps.Files[sym.Arena].Syms.Symbols[sym.Sym].ExportSymbol; es != 0 {
 			sym = SymbolRef{Arena: sym.Arena, Sym: es}
 		}
 	}
-	return ec.ps.getMerged(sym)
+	return sym
+}
+
+// getExportSymbolOfValueSymbolIfExported mirrors the checker: jump to the
+// export-side twin of an exported value symbol, then merge.
+func (ec *ExprChecker) getExportSymbolOfValueSymbolIfExported(sym SymbolRef) SymbolRef {
+	return ec.ps.getMerged(ec.exportTwin(sym))
 }
 
 // checkPrefixUnaryExpression mirrors the literal-folding prefix of
