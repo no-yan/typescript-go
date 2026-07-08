@@ -394,11 +394,157 @@ function opt(o: WithOpt | Other | null) {
 	},
 }
 
+// flowCasesC exercise slice C: switch narrowing (literal, typeof, true,
+// discriminant), exhaustiveness bypass, and the in keyword.
+var flowCasesC = []programCase{
+	{
+		name:   "flow-switch-literal",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"sw.ts": `function s1(x: 1 | 2 | 3 | "a") {
+	switch (x) {
+	case 1:
+		const one = x;
+		break;
+	case 2:
+	case 3:
+		const twoOrThree = x;
+		break;
+	default:
+		const rest = x;
+	}
+	const after = x;
+}
+function s2(y: "p" | "q") {
+	switch (y) {
+	case "p":
+		const isP = y;
+		break;
+	case "q":
+		const isQ = y;
+		break;
+	}
+	const unreachableAfter = y;
+}
+function s3(z: number | string) {
+	switch (z) {
+	case 1:
+		const isOne = z;
+		break;
+	}
+	const zAfter = z;
+}
+`,
+		},
+	},
+	{
+		name:   "flow-switch-typeof",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"swt.ts": `function t1(x: string | number | boolean | undefined) {
+	switch (typeof x) {
+	case "string":
+		const s = x;
+		break;
+	case "number":
+	case "boolean":
+		const nb = x;
+		break;
+	default:
+		const rest = x;
+	}
+}
+function t2(y: string | number) {
+	switch (typeof y) {
+	case "string":
+		const onlyS = y;
+		break;
+	case "number":
+		const onlyN = y;
+		break;
+	}
+	const exhausted = y;
+}
+`,
+		},
+	},
+	{
+		name:   "flow-switch-true",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"swtr.ts": `interface B1 { v: number }
+function st(x: B1 | null, n: number | string) {
+	switch (true) {
+	case !!x:
+		const present = x;
+		break;
+	case n === 1:
+		const one = n;
+		break;
+	default:
+		const absent = x;
+	}
+}
+`,
+		},
+	},
+	{
+		name:   "flow-switch-discriminant",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"swd.ts": `interface CA { kind: "a"; va: number }
+interface CB { kind: "b"; vb: string }
+interface CC { kind: "c"; vc: boolean }
+type U = CA | CB | CC;
+function sd(u: U) {
+	switch (u.kind) {
+	case "a":
+		const isA = u;
+		break;
+	case "b":
+	case "c":
+		const isBC = u;
+		break;
+	}
+	const afterExhaustive = u;
+}
+`,
+		},
+	},
+	{
+		name:   "flow-in-keyword",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"ink.ts": `interface WithA { a: number; shared: string }
+interface WithB { b: number; shared: string }
+function ik(x: WithA | WithB) {
+	if ("a" in x) {
+		const hasA = x;
+	} else {
+		const noA = x;
+	}
+	if ("shared" in x) {
+		const both = x;
+	}
+}
+interface MaybeOpt { o?: number; req: string }
+interface Fixed { fix: boolean }
+function ik2(y: MaybeOpt | Fixed) {
+	if ("o" in y) {
+		const maybe = y;
+	}
+}
+`,
+		},
+	},
+}
+
 // TestExprFlowLockstep drives the flow-narrowing lockstep: for every value
 // identifier the arena result (flow-narrowed) must match the oracle's
 // GetTypeAtLocation; Unsupported markers are declared skips.
 func TestExprFlowLockstep(t *testing.T) {
-	runFlowLockstep(t, append(flowCasesA, flowCasesB...))
+	cases := append(append(append([]programCase{}, flowCasesA...), flowCasesB...), flowCasesC...)
+	runFlowLockstep(t, cases)
 }
 
 func runFlowLockstep(t *testing.T, cases []programCase) {

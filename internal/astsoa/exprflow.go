@@ -597,10 +597,8 @@ func (ec *ExprChecker) getTypeAtFlowCondition(f *flowState, flow FlowIndex) flow
 	return ec.newFlowTypeEx(narrowed, ft.incomplete)
 }
 
-// getTypeAtSwitchClause is the slice-C surface; until then any flow that
-// crosses a switch clause is out of scope.
 func (ec *ExprChecker) getTypeAtSwitchClause(f *flowState, flow FlowIndex) flowType {
-	return flowType{t: ec.arena().Unsupported("flow:switch")}
+	return ec.getTypeAtSwitchClauseImpl(f, flow)
 }
 
 func (ec *ExprChecker) getTypeAtFlowBranchLabel(f *flowState, flow FlowIndex, antecedents FlowListIndex) flowType {
@@ -637,8 +635,31 @@ func (ec *ExprChecker) getTypeAtFlowBranchLabel(f *flowState, flow FlowIndex, an
 		}
 	}
 	if bypassFlow != 0 {
-		// Exhaustive-switch bypass handling is slice-C surface.
-		return flowType{t: ta.Unsupported("flow:switch")}
+		ft := ec.getTypeAtFlowNode(f, bypassFlow)
+		if _, bad := ta.IsUnsupported(ft.t); bad {
+			return ft
+		}
+		// Only include the bypass when it contributes a new type and the
+		// switch statement is not exhaustive.
+		if ta.Flags(ft.t)&checker.TypeFlagsNever == 0 && !contains(antecedentTypes, ft.t) {
+			sw := fa.Switches[fa.Flows[bypassFlow].Aux]
+			exhaustive, ok := ec.isExhaustiveSwitchStatement(f.aid, sw.SwitchStatement)
+			if !ok {
+				return flowType{t: ta.Unsupported("flow:exhaustiveness")}
+			}
+			if !exhaustive {
+				if ft.t == f.declaredType && f.declaredType == f.initialType {
+					return flowType{t: ft.t}
+				}
+				antecedentTypes = append(antecedentTypes, ft.t)
+				if !ec.isTypeSubsetOf(ft.t, f.initialType) {
+					subtypeReduction = true
+				}
+				if ft.incomplete {
+					seenIncomplete = true
+				}
+			}
+		}
 	}
 	u, ok := ec.flowUnion(antecedentTypes, subtypeReduction)
 	if !ok {
@@ -833,8 +854,13 @@ func (ec *ExprChecker) isReachableFlowNodeWorker(f *flowState, flow FlowIndex, n
 		case flags&ast.FlowFlagsSwitchClause != 0:
 			sw := fa.Switches[fa.Flows[flow].Aux]
 			if sw.ClauseStart == sw.ClauseEnd {
-				// Exhaustiveness analysis is slice-C surface.
-				return false, false
+				exhaustive, ok := ec.isExhaustiveSwitchStatement(f.aid, sw.SwitchStatement)
+				if !ok {
+					return false, false
+				}
+				if exhaustive {
+					return false, true
+				}
 			}
 			flow = fa.Flows[flow].Antecedent
 		case flags&ast.FlowFlagsReduceLabel != 0:

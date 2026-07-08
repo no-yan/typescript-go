@@ -44,6 +44,11 @@ type ExprChecker struct {
 	definiteAssignment map[SymbolRef]bool
 	assignmentsMarked  map[NodeRef]struct{}
 
+	// Switch narrowing caches (switchStatementLinks).
+	switchTypes      map[NodeRef][]TypeIndex
+	switchWitnesses  map[NodeRef][]string
+	exhaustiveStates map[NodeRef]exhaustiveState
+
 	// Distinct never twins (identity matters to the flow algorithm).
 	silentNeverType      TypeIndex
 	unreachableNeverType TypeIndex
@@ -59,6 +64,9 @@ func NewExprChecker(tr *TypeResolver) *ExprChecker {
 		lastAssignmentPos:    map[SymbolRef]int32{},
 		definiteAssignment:   map[SymbolRef]bool{},
 		assignmentsMarked:    map[NodeRef]struct{}{},
+		switchTypes:          map[NodeRef][]TypeIndex{},
+		switchWitnesses:      map[NodeRef][]string{},
+		exhaustiveStates:     map[NodeRef]exhaustiveState{},
 		silentNeverType:      ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 		unreachableNeverType: ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 	}

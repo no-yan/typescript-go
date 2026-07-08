@@ -227,9 +227,9 @@ func (ec *ExprChecker) narrowTypeByBinaryExpression(f *flowState, t TypeIndex, e
 	case ast.KindEqualsEqualsToken, ast.KindExclamationEqualsToken, ast.KindEqualsEqualsEqualsToken, ast.KindExclamationEqualsEqualsToken:
 		return ec.narrowTypeByEqualityLike(f, t, expr, assumeTrue)
 	case ast.KindInstanceOfKeyword:
-		return ec.narrowTypeByInstanceofDetect(f, t, expr)
+		return ec.narrowTypeByInstanceofImpl(f, t, expr, assumeTrue)
 	case ast.KindInKeyword:
-		return ec.narrowTypeByInDetect(f, t, expr)
+		return ec.narrowTypeByInImpl(f, t, expr, assumeTrue)
 	case ast.KindCommaToken:
 		return ec.narrowType(f, t, bin.Right, assumeTrue)
 	case ast.KindAmpersandAmpersandToken:
@@ -337,45 +337,6 @@ func (ec *ExprChecker) narrowTypeByBooleanComparison(f *flowState, t TypeIndex, 
 	assumeTrue = (assumeTrue != (a.Kind(boolValue) == ast.KindTrueKeyword)) !=
 		(operator == ast.KindEqualsEqualsToken || operator == ast.KindEqualsEqualsEqualsToken)
 	return ec.narrowType(f, t, expr, assumeTrue)
-}
-
-func (ec *ExprChecker) narrowTypeByInstanceofDetect(f *flowState, t TypeIndex, expr NodeIndex) TypeIndex {
-	ta := ec.arena()
-	a := ec.tr.fileArena(f.aid)
-	left := ec.getReferenceCandidate(f.aid, a.AsBinaryExpression(expr).Left)
-	match, ok := ec.isMatchingReference(f.aid, f.reference, left)
-	if !ok {
-		return ta.Unsupported("flow:matching-reference")
-	}
-	if match {
-		return ta.Unsupported("flow:instanceof")
-	}
-	chained, ok := ec.optionalChainContainsReference(f.aid, left, f.reference)
-	if !ok {
-		return ta.Unsupported("flow:matching-reference")
-	}
-	if chained {
-		return ta.Unsupported("flow:instanceof")
-	}
-	return t
-}
-
-func (ec *ExprChecker) narrowTypeByInDetect(f *flowState, t TypeIndex, expr NodeIndex) TypeIndex {
-	ta := ec.arena()
-	a := ec.tr.fileArena(f.aid)
-	bin := a.AsBinaryExpression(expr)
-	if a.Kind(bin.Left) == ast.KindPrivateIdentifier {
-		return ta.Unsupported("flow:in-private")
-	}
-	target := ec.getReferenceCandidate(f.aid, bin.Right)
-	match, ok := ec.isMatchingReference(f.aid, f.reference, target)
-	if !ok {
-		return ta.Unsupported("flow:matching-reference")
-	}
-	if match {
-		return ta.Unsupported("flow:in-narrow")
-	}
-	return t
 }
 
 // isMatchingConstructorReference detects `ref.constructor === C` patterns.
