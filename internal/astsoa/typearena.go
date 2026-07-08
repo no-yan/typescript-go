@@ -3,6 +3,7 @@ package astsoa
 import (
 	"encoding/binary"
 	"math"
+	"slices"
 
 	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/jsnum"
@@ -442,11 +443,23 @@ func (ta *TypeArena) GetFreshTypeOfLiteralType(t TypeIndex) TypeIndex {
 	return t
 }
 
-// GetRegularTypeOfLiteralType mirrors checker.getRegularTypeOfLiteralType
-// (the union branch is out of slice scope: annotations produce regulars).
+// GetRegularTypeOfLiteralType mirrors checker.getRegularTypeOfLiteralType,
+// including the union branch (members map to their regular types).
 func (ta *TypeArena) GetRegularTypeOfLiteralType(t TypeIndex) TypeIndex {
 	if ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 {
 		return ta.pLiteral[ta.Types[t].Payload].Regular
+	}
+	if ta.Types[t].Flags&checker.TypeFlagsUnion != 0 {
+		members := slices.Clone(ta.UnionMembers(t))
+		changed := false
+		for i, m := range members {
+			members[i] = ta.GetRegularTypeOfLiteralType(m)
+			changed = changed || members[i] != m
+		}
+		if !changed {
+			return t
+		}
+		return ta.GetUnionType(members)
 	}
 	return t
 }

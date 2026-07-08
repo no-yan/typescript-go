@@ -19,7 +19,11 @@ type ExprChecker struct {
 
 	exprTypes map[NodeRef]TypeIndex
 
-	typeofType TypeIndex
+	typeofType     TypeIndex
+	numberOrBigInt TypeIndex
+	zeroType       TypeIndex
+	zeroBigInt     TypeIndex
+	emptyString    TypeIndex
 }
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {
@@ -124,9 +128,9 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	case ast.KindPrefixUnaryExpression:
 		return ec.checkPrefixUnaryExpression(nr)
 	case ast.KindPostfixUnaryExpression:
-		return ta.Unsupported("expr:postfix-unary")
+		return ec.checkPostfixUnaryExpression(nr)
 	case ast.KindBinaryExpression:
-		return ta.Unsupported("expr:binary")
+		return ec.checkBinaryExpression(nr)
 	case ast.KindConditionalExpression:
 		return ta.Unsupported("expr:conditional")
 	case ast.KindSpreadElement:
@@ -305,7 +309,77 @@ func (ec *ExprChecker) checkPrefixUnaryExpression(nr NodeRef) TypeIndex {
 	if _, bad := ta.IsUnsupported(operandType); bad {
 		return operandType
 	}
+	switch p.Operator {
+	case ast.KindPlusToken, ast.KindMinusToken, ast.KindTildeToken:
+		// checkNonNullType and the symbol-operand errors are diagnostics.
+		if p.Operator == ast.KindPlusToken {
+			return ta.NumberType
+		}
+		return ec.getUnaryResultType(operandType)
+	case ast.KindExclamationToken:
+		facts, ok := ec.typeFacts(operandType, checker.TypeFactsTruthy|checker.TypeFactsFalsy)
+		if !ok {
+			return ta.Unsupported("facts:filter")
+		}
+		switch facts {
+		case checker.TypeFactsTruthy:
+			return ta.FalseType
+		case checker.TypeFactsFalsy:
+			return ta.TrueType
+		}
+		return ta.BooleanType
+	case ast.KindPlusPlusToken, ast.KindMinusMinusToken:
+		return ec.getUnaryResultType(operandType)
+	}
 	return ta.Unsupported("expr:prefix-" + p.Operator.String())
+}
+
+func (ec *ExprChecker) checkPostfixUnaryExpression(nr NodeRef) TypeIndex {
+	a := ec.tr.fileArena(nr.Arena)
+	operandType := ec.CheckExpression(NodeRef{Arena: nr.Arena, Node: a.AsPostfixUnaryExpression(nr.Node).Operand})
+	if _, bad := ec.arena().IsUnsupported(operandType); bad {
+		return operandType
+	}
+	return ec.getUnaryResultType(operandType)
+}
+
+// getUnaryResultType mirrors the checker: bigint-like operands stay bigint
+// (or number|bigint when the operand may also be number/any).
+func (ec *ExprChecker) getUnaryResultType(operandType TypeIndex) TypeIndex {
+	ta := ec.arena()
+	if ec.maybeTypeOfKind(operandType, checker.TypeFlagsBigIntLike) {
+		if ta.Flags(operandType)&checker.TypeFlagsAnyOrUnknown != 0 ||
+			ec.maybeTypeOfKind(operandType, checker.TypeFlagsNumberLike) {
+			return ec.getNumberOrBigIntType()
+		}
+		return ta.BigintType
+	}
+	return ta.NumberType
+}
+
+// maybeTypeOfKind mirrors the checker: the flags match directly or on some
+// union member.
+func (ec *ExprChecker) maybeTypeOfKind(t TypeIndex, kind checker.TypeFlags) bool {
+	ta := ec.arena()
+	if ta.Flags(t)&kind != 0 {
+		return true
+	}
+	if ta.Flags(t)&checker.TypeFlagsUnionOrIntersection != 0 && ta.Types[t].Kind == typeKindUnion {
+		for _, m := range ta.UnionMembers(t) {
+			if ec.maybeTypeOfKind(m, kind) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (ec *ExprChecker) getNumberOrBigIntType() TypeIndex {
+	if ec.numberOrBigInt == 0 {
+		ta := ec.arena()
+		ec.numberOrBigInt = ta.GetUnionType([]TypeIndex{ta.NumberType, ta.BigintType})
+	}
+	return ec.numberOrBigInt
 }
 
 // checkAssertion mirrors checker.checkAssertion: a const assertion returns

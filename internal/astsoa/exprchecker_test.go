@@ -222,6 +222,87 @@ const viaNonNull = (undefined as unknown as SP | undefined)!.req;
 	},
 }
 
+// binaryCases exercise the binary/unary operator slice. Operands are
+// parameters and literals so no flow narrowing separates the declared path
+// from the oracle at these sites.
+var binaryCases = []programCase{
+	{
+		name:   "expr-binary",
+		config: `"noLib": true, "target": "es2020"`,
+		files: map[string]string{
+			"bin.ts": `function bin(n: number, m: number, s: string, b2: boolean, big: bigint, u: 1 | 2, sn: string | number, a: any) {
+	const arith1 = n * m;
+	const arith2 = n - 2;
+	const arith3 = n % m;
+	const shift = n << 2;
+	const bit = n & m;
+	const bigMul = big * 2n;
+	const anyArith = a * n;
+	const cmp1 = n < m;
+	const cmp2 = s >= "a";
+	const eq1 = n === m;
+	const eq2 = s == "x";
+	const neq = b2 !== false;
+	const io1 = a instanceof b2;
+	const io2 = "k" in a;
+	const plusNum = n + m;
+	const plusStr = s + "x";
+	const plusMixed = s + n;
+	const plusLit = 1 + 2;
+	const plusBig = big + 1n;
+	const plusAny = a + n;
+	const plusUnionNum = u + 1;
+	const andBB = b2 && b2;
+	const andNum = n && m;
+	const andStr = s && n;
+	const orBB = b2 || b2;
+	const orNum = n || m;
+	const orStr = s || "fallback";
+	const orLit = u || 3;
+	const orMixed = sn || "f";
+	const comma = (n, s);
+	let assignTarget = 0;
+	const assignRes = (assignTarget = 5);
+	const compound = (assignTarget += 3);
+	const not1 = !b2;
+	const not2 = !s;
+	const notLit = !0;
+	const inc = ++assignTarget;
+	const dec = assignTarget--;
+	const neg = -n;
+	const negBig = -big;
+	const tilde = ~n;
+	const plusUnary = +n;
+	return arith1;
+}
+`,
+		},
+	},
+	{
+		name:   "expr-binary-strict",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"sbin.ts": `function sbin(s: string | undefined, n: number | null, u: 1 | 2 | undefined, nn: number, b2: boolean) {
+	const qq1 = s ?? "d";
+	const qq2 = n ?? 0;
+	const qq3 = u ?? 5;
+	const qq4 = nn ?? 1;
+	const orS = s || "d";
+	const orU = u || 9;
+	const andS = s && nn;
+	const andU = u && b2;
+	const eqS = s === undefined;
+	const notS = !s;
+	const notU = !u;
+}
+function subtypeReduce(u: 1 | undefined, vu: void | undefined) {
+	const q = u ?? vu;
+}
+`,
+		},
+	},
+}
+
 // checkedExprKind reports the expression kinds the ported worker computes
 // (rather than returning an Unsupported marker for the whole kind). Used by
 // the lockstep to decide comparison scope; individual nodes may still return
@@ -233,7 +314,7 @@ func checkedExprKind(k ast.Kind) bool {
 		ast.KindParenthesizedExpression, ast.KindTypeAssertionExpression, ast.KindAsExpression,
 		ast.KindSatisfiesExpression, ast.KindNonNullExpression, ast.KindTypeOfExpression,
 		ast.KindVoidExpression, ast.KindDeleteExpression, ast.KindPrefixUnaryExpression,
-		ast.KindOmittedExpression:
+		ast.KindPostfixUnaryExpression, ast.KindBinaryExpression, ast.KindOmittedExpression:
 		return true
 	}
 	return false
@@ -244,7 +325,7 @@ func checkedExprKind(k ast.Kind) bool {
 // is GetTypeAtLocation, which regularizes the top-level literal type, so the
 // arena side regularizes symmetrically.
 func TestExprCheckerLockstep(t *testing.T) {
-	for _, pc := range exprCases {
+	for _, pc := range append(slices.Clone(exprCases), binaryCases...) {
 		t.Run(pc.name, func(t *testing.T) {
 			p, c, done := buildOracle(t, pc)
 			defer done()
