@@ -83,7 +83,8 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	case ast.KindObjectLiteralExpression:
 		return ta.Unsupported("expr:object-literal")
 	case ast.KindPropertyAccessExpression:
-		return ta.Unsupported("expr:property-access")
+		_, t := ec.ResolvePropertyAccess(nr)
+		return t
 	case ast.KindQualifiedName:
 		return ta.Unsupported("expr:qualified-name")
 	case ast.KindElementAccessExpression:
@@ -167,6 +168,103 @@ func (ec *ExprChecker) checkIdentifier(nr NodeRef) TypeIndex {
 		return ta.Unsupported("expr:alias-ref")
 	}
 	return ec.tr.TypeOfSymbol(localOrExport)
+}
+
+// ResolvePropertyAccess ports checkPropertyAccessExpressionOrQualifiedName's
+// declared read path: non-null left type, apparent type, member lookup,
+// member type (getFlowTypeOfAccessExpression narrowing is the next slice).
+// The resolved property is returned for the symbol-level lockstep; it is
+// zero when the access resolves through an index signature or any.
+func (ec *ExprChecker) ResolvePropertyAccess(nr NodeRef) (SymbolRef, TypeIndex) {
+	a := ec.tr.fileArena(nr.Arena)
+	ta := ec.arena()
+	if a.Flags(nr.Node)&ast.NodeFlagsOptionalChain != 0 {
+		return SymbolRef{}, ta.Unsupported("expr:optional-chain")
+	}
+	pa := a.AsPropertyAccessExpression(nr.Node)
+	if a.Kind(pa.Name) == ast.KindPrivateIdentifier {
+		return SymbolRef{}, ta.Unsupported("expr:private-prop")
+	}
+	left := ec.CheckExpression(NodeRef{Arena: nr.Arena, Node: pa.Expression})
+	if _, bad := ta.IsUnsupported(left); bad {
+		return SymbolRef{}, left
+	}
+	leftType := ec.checkNonNullType(left)
+	if _, bad := ta.IsUnsupported(leftType); bad {
+		return SymbolRef{}, leftType
+	}
+	// getWidenedType only fires for assignment targets and method-call
+	// receivers of fresh literal types; the read path uses leftType as-is.
+	apparent := leftType
+	flags := ta.Flags(apparent)
+	switch {
+	case flags&checker.TypeFlagsAny != 0:
+		// isAnyLike: property access on any is any (error type aside).
+		return SymbolRef{}, ta.AnyType
+	case ta.IsTypeParameter(apparent):
+		return SymbolRef{}, ta.Unsupported("prop:on-type-parameter")
+	case flags&checker.TypeFlagsUnion != 0:
+		return SymbolRef{}, ta.Unsupported("prop:on-union")
+	case !ta.IsObject(apparent):
+		// Primitives need their global wrapper types (getApparentType).
+		return SymbolRef{}, ta.Unsupported("prop:on-nonobject")
+	}
+	ec.tr.ResolveMembers(apparent)
+	name := ec.ps.GStr(nr.Arena, a.AsIdentifier(pa.Name).Text)
+	for _, p := range ta.Props(apparent) {
+		if ec.ps.nameOf(p) == name {
+			return p, ec.tr.TypeOfSymbol(p)
+		}
+	}
+	// getApplicableIndexInfoForName: a string index applies to any name, a
+	// number index only to numeric names.
+	nameText := ec.ps.GString(name)
+	numeric := isNumericLiteralName(nameText)
+	var stringIndex TypeIndex
+	for _, info := range ta.IndexInfos(apparent) {
+		if numeric && info.Key == ta.NumberType {
+			return SymbolRef{}, info.Value
+		}
+		if info.Key == ta.StringType && stringIndex == 0 {
+			stringIndex = info.Value
+		}
+	}
+	if stringIndex != 0 {
+		return SymbolRef{}, stringIndex
+	}
+	// checker: reportNonexistentProperty → errorType.
+	return SymbolRef{}, ta.Unsupported("prop:missing")
+}
+
+// isNumericLiteralName mirrors the checker: the name round-trips through
+// number formatting.
+func isNumericLiteralName(name string) bool {
+	return jsnum.FromString(name).String() == name
+}
+
+// checkNonNullType mirrors checker.checkNonNullType's result (its error
+// reporting aside): strict mode strips undefined/null, erroring (here:
+// Unsupported) when nothing remains or the operand is unknown.
+func (ec *ExprChecker) checkNonNullType(t TypeIndex) TypeIndex {
+	ta := ec.arena()
+	if ec.tr.strictNullChecks && ta.Flags(t)&checker.TypeFlagsUnknown != 0 {
+		return ta.Unsupported("expr:unknown-access")
+	}
+	facts, ok := ec.typeFacts(t, checker.TypeFactsIsUndefinedOrNull)
+	if !ok {
+		return ta.Unsupported("facts:filter")
+	}
+	if facts != 0 {
+		nonNullable := ec.getNonNullableType(t)
+		if _, bad := ta.IsUnsupported(nonNullable); bad {
+			return nonNullable
+		}
+		if ta.Flags(nonNullable)&(checker.TypeFlagsNullable|checker.TypeFlagsNever) != 0 {
+			return ta.Unsupported("expr:nullish-access")
+		}
+		return nonNullable
+	}
+	return t
 }
 
 // getExportSymbolOfValueSymbolIfExported mirrors the checker: jump to the

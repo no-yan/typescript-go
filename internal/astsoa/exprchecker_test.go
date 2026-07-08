@@ -168,6 +168,60 @@ function f(p: number | undefined) {
 	},
 }
 
+// propCases exercise the property access slice.
+var propCases = []programCase{
+	{
+		name:   "expr-property",
+		config: `"noLib": true, "target": "es2020"`,
+		files: map[string]string{
+			"pa.ts": `interface P { x: number; y?: string; m(a: number): void; readonly r: 1 | 2; }
+let pv: P;
+const px = pv.x;
+const py = pv.y;
+const pm = pv.m;
+const pr = pv.r;
+namespace NS2 {
+	export const nx = 1;
+	export namespace Inner { export const iy = "s"; }
+	export function nf(): void {}
+}
+const useNX = NS2.nx;
+const useIy = NS2.Inner.iy;
+const useNf = NS2.nf;
+function fnp(): void {}
+namespace fnp { export const attached = true; }
+const useAttached = fnp.attached;
+interface Gen2<T> { v: T; next: Gen2<T>; }
+let g2: Gen2<number>;
+const gv = g2.v;
+const gnext = g2.next;
+const gchain = g2.next.next.v;
+interface WithIndex { [k: string]: number; named: number; }
+let wi: WithIndex;
+const wNamed = wi.named;
+const wDyn = wi.anything;
+const anyProp = (pv as any).whatever;
+`,
+			"pa2.ts": `interface P { z: boolean }
+const pz = pv.z;
+`,
+		},
+	},
+	{
+		name:   "expr-property-strict",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"spa.ts": `interface SP { o?: number; m?(x: string): void; req: string; }
+let sp: SP;
+const so = sp.o;
+const sm = sp.m;
+const sq = sp.req;
+const viaNonNull = (undefined as unknown as SP | undefined)!.req;
+`,
+		},
+	},
+}
+
 // checkedExprKind reports the expression kinds the ported worker computes
 // (rather than returning an Unsupported marker for the whole kind). Used by
 // the lockstep to decide comparison scope; individual nodes may still return
@@ -296,6 +350,95 @@ func TestExprIdentifierLockstep(t *testing.T) {
 				pc.name, sites, bothNil, cc.compared, cc.skips, narrowedPtr, narrowedDesc)
 		})
 	}
+}
+
+// TestExprPropertyAccessLockstep compares property accesses symbol-by-symbol:
+// the resolved property (name, flags, declarations) and its declared type
+// must match the oracle's GetSymbolAtLocation/GetTypeOfSymbol. Index
+// signature and any accesses compare the resulting type against
+// GetTypeAtLocation instead (no property symbol on either side).
+func TestExprPropertyAccessLockstep(t *testing.T) {
+	for _, pc := range propCases {
+		t.Run(pc.name, func(t *testing.T) {
+			p, c, done := buildOracle(t, pc)
+			defer done()
+			ps, idxMaps := buildArenaProgram(t, p)
+			tr := NewTypeResolver(ps, p.Options())
+			ec := NewExprChecker(tr)
+
+			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
+			propsCompared, indexCompared := 0, 0
+
+			for fi, f := range p.GetSourceFiles() {
+				aid := ArenaId(fi + 1)
+				idx := idxMaps[aid]
+				for n, i := range idx {
+					if n.Kind != ast.KindPropertyAccessExpression || !ast.IsExpressionNode(n) {
+						continue
+					}
+					what := fmt.Sprintf("%s: %s at %v", f.FileName(), scannerText(n), n.Loc)
+					got, gotType := ec.ResolvePropertyAccess(NodeRef{Arena: aid, Node: i})
+					if reason, bad := tr.Arena().IsUnsupported(gotType); bad {
+						cc.skips[reason]++
+						continue
+					}
+					oracleProp := c.GetSymbolAtLocation(n)
+					if got.Sym == 0 {
+						// Index signature or any access: no property symbol
+						// (the oracle surfaces the index symbol itself).
+						if oracleProp != nil && oracleProp.Name != ast.InternalSymbolNameIndex {
+							cc.fail(what, "arena resolved no property, oracle resolved %q", oracleProp.Name)
+							continue
+						}
+						indexCompared++
+						cc.compare(what, c.GetTypeAtLocation(n), tr.Arena().GetRegularTypeOfLiteralType(gotType))
+						continue
+					}
+					if oracleProp == nil {
+						cc.fail(what, "arena resolved property %q, oracle resolved none", ps.NameOf(got))
+						continue
+					}
+					propsCompared++
+					if ps.NameOf(got) != oracleProp.Name {
+						cc.fail(what, "prop name %q, want %q", ps.NameOf(got), oracleProp.Name)
+					}
+					wantFlags := oracleProp.Flags &^ ast.SymbolFlagsTransient
+					if ps.FlagsOf(got)&^ast.SymbolFlagsTransient != wantFlags {
+						cc.fail(what, "prop flags %v, want %v", ps.FlagsOf(got), wantFlags)
+					}
+					if oracleProp.CheckFlags&ast.CheckFlagsInstantiated == 0 {
+						var wantDecls []NodeRef
+						ok := true
+						for _, d := range oracleProp.Declarations {
+							nr, mapped := mapOracleDecl(p, idxMaps, d)
+							if !mapped {
+								ok = false
+								break
+							}
+							wantDecls = append(wantDecls, nr)
+						}
+						if !ok || !slices.Equal(ps.DeclsOf(got), wantDecls) {
+							cc.fail(what, "prop declarations %v, want %v", ps.DeclsOf(got), wantDecls)
+						}
+					}
+					cc.compare(what, c.GetTypeOfSymbol(oracleProp), gotType)
+				}
+			}
+			if cc.mismatches > 20 {
+				t.Errorf("... and %d more mismatches", cc.mismatches-20)
+			}
+			t.Logf("%s: %d property symbols, %d index/any accesses, %d type comparisons, skips: %v",
+				pc.name, propsCompared, indexCompared, cc.compared, cc.skips)
+		})
+	}
+}
+
+// scannerText renders a short label for a node (best-effort).
+func scannerText(n *ast.Node) string {
+	if n.Kind == ast.KindPropertyAccessExpression {
+		return n.AsPropertyAccessExpression().Name().Text()
+	}
+	return n.Kind.String()
 }
 
 // TestNarrowingImpactMeasure sizes the flow-narrowing slice on real compiler
