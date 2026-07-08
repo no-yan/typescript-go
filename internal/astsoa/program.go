@@ -361,6 +361,23 @@ func (ps *ProgramSymbols) cloneSymbol(ref SymbolRef) SymbolRef {
 	return clone
 }
 
+// cloneForInstantiation creates the transient copy checker.instantiateSymbol
+// makes: same flags, name, declarations, parent, and value declaration, but
+// no members/exports tables and no merge-redirect (the copy is a distinct
+// instantiated symbol, not a merge target).
+func (ps *ProgramSymbols) cloneForInstantiation(ref SymbolRef) SymbolRef {
+	clone := ps.newPSymbol(ps.FlagsOf(ref), ps.nameOf(ref))
+	for _, d := range ps.DeclsOf(ref) {
+		ps.appendPDecl(clone.Sym, d)
+	}
+	parent := ps.parentOf(ref)
+	vd := ps.ValueDeclOf(ref)
+	d := &ps.PSymbols[clone.Sym]
+	d.Parent = parent
+	d.ValueDeclaration = vd
+	return clone
+}
+
 func (ps *ProgramSymbols) parentOf(ref SymbolRef) SymbolRef {
 	if ref.Arena == 0 {
 		return ps.PSymbols[ref.Sym].Parent

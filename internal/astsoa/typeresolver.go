@@ -29,6 +29,14 @@ type TypeResolver struct {
 	sigOfDecl   map[NodeRef]SigIndex
 	emptyObject TypeIndex
 
+	// Generics state (third slice).
+	declaredTP     map[SymbolRef]TypeIndex
+	outerTPs       map[NodeRef][]TypeIndex
+	instSyms       map[SymbolRef]symInst
+	instSymCache   map[symInstKey]SymbolRef
+	resolvingBases map[TypeIndex]bool
+	instDepth      int
+
 	strictNullChecks bool
 }
 
@@ -45,6 +53,11 @@ func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeRes
 		declared:         make(map[SymbolRef]TypeIndex),
 		memberTypes:      make(map[SymbolRef]TypeIndex),
 		sigOfDecl:        make(map[NodeRef]SigIndex),
+		declaredTP:       make(map[SymbolRef]TypeIndex),
+		outerTPs:         make(map[NodeRef][]TypeIndex),
+		instSyms:         make(map[SymbolRef]symInst),
+		instSymCache:     make(map[symInstKey]SymbolRef),
+		resolvingBases:   make(map[TypeIndex]bool),
 		strictNullChecks: options.GetStrictOptionValue(options.StrictNullChecks),
 	}
 }
@@ -123,20 +136,67 @@ func (tr *TypeResolver) typeFromTypeNodeWorker(nr NodeRef) TypeIndex {
 		return ta.GetUnionType(types)
 	case ast.KindParenthesizedType:
 		return tr.TypeFromTypeNode(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedTypeNode(nr.Node).Type})
+	case ast.KindThisType:
+		// getTypeFromThisTypeNode: the this-type of the enclosing interface.
+		for n := a.Parent(nr.Node); n != 0; n = a.Parent(n) {
+			if a.Kind(n) != ast.KindInterfaceDeclaration {
+				continue
+			}
+			sym := tr.nodeSymbol(NodeRef{Arena: nr.Arena, Node: n})
+			if sym.Sym == 0 {
+				break
+			}
+			it := tr.DeclaredTypeOfInterface(sym)
+			if _, bad := ta.IsUnsupported(it); bad {
+				return it
+			}
+			if this := ta.Object(it).ThisType; this != 0 {
+				return this
+			}
+			break
+		}
+		return ta.Unsupported("this-outside-interface")
 	case ast.KindTypeReference:
 		return tr.typeFromTypeReference(nr)
+	case ast.KindExpressionWithTypeArguments:
+		// Heritage clause elements (getTypeFromTypeNode routes these the
+		// same way as type references).
+		return tr.typeFromExpressionWithTypeArguments(nr)
 	case ast.KindTypeLiteral, ast.KindFunctionType, ast.KindConstructorType:
 		return tr.typeOfObjectNode(nr)
 	}
 	return ta.Unsupported("typenode:" + a.Kind(nr.Node).String())
 }
 
+func (tr *TypeResolver) typeFromExpressionWithTypeArguments(nr NodeRef) TypeIndex {
+	a := tr.fileArena(nr.Arena)
+	e := a.AsExpressionWithTypeArguments(nr.Node)
+	if a.Kind(e.Expression) != ast.KindIdentifier {
+		return tr.ta.Unsupported("heritage-qualified")
+	}
+	sym := tr.resolveBaseSymbol(nr.Arena, e.Expression)
+	if sym.Sym == 0 {
+		return tr.ta.Unsupported("unresolved-ref")
+	}
+	return tr.referencedType(sym, nr, tr.argNodeRefs(nr.Arena, e.TypeArguments))
+}
+
+func (tr *TypeResolver) argNodeRefs(aid ArenaId, args ListIndex) []NodeRef {
+	a := tr.fileArena(aid)
+	nodes := a.ListNodes(args)
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]NodeRef, len(nodes))
+	for i, n := range nodes {
+		out[i] = NodeRef{Arena: aid, Node: n}
+	}
+	return out
+}
+
 func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 	a := tr.fileArena(nr.Arena)
 	ref := a.AsTypeReferenceNode(nr.Node)
-	if ref.TypeArguments != 0 {
-		return tr.ta.Unsupported("type-args")
-	}
 	if a.Kind(ref.TypeName) != ast.KindIdentifier {
 		return tr.ta.Unsupported("qualified-name")
 	}
@@ -146,6 +206,11 @@ func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 		return tr.ta.Unsupported("unresolved-ref")
 	}
 	sym = tr.ps.getMerged(sym)
+	return tr.referencedType(sym, nr, tr.argNodeRefs(nr.Arena, ref.TypeArguments))
+}
+
+// referencedType mirrors checker.getTypeReferenceType.
+func (tr *TypeResolver) referencedType(sym SymbolRef, nr NodeRef, argNodes []NodeRef) TypeIndex {
 	flags := tr.ps.FlagsOf(sym)
 	switch {
 	case flags&ast.SymbolFlagsAlias != 0:
@@ -153,9 +218,18 @@ func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 	case flags&ast.SymbolFlagsClass != 0:
 		return tr.ta.Unsupported("class-declared-type")
 	case flags&ast.SymbolFlagsInterface != 0:
-		return tr.DeclaredTypeOfInterface(sym)
+		return tr.interfaceReference(sym, nr, argNodes)
 	case flags&ast.SymbolFlagsTypeAlias != 0:
+		if len(argNodes) != 0 {
+			return tr.ta.Unsupported("generic-alias")
+		}
 		return tr.declaredTypeOfAlias(sym)
+	case flags&ast.SymbolFlagsTypeParameter != 0:
+		if len(argNodes) != 0 {
+			return tr.ta.Unsupported("type-arg-count")
+		}
+		// tryGetDeclaredTypeOfSymbol + getRegularTypeOfLiteralType.
+		return tr.ta.GetRegularTypeOfLiteralType(tr.DeclaredTypeOfTypeParameter(sym))
 	}
 	return tr.ta.Unsupported("ref-flags:" + fmt.Sprint(uint32(flags)))
 }

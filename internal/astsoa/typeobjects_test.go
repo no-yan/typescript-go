@@ -113,7 +113,13 @@ type cmpCtx struct {
 	skips      map[string]int
 	compared   int
 	mismatches int
+	depth      int
 }
+
+// maxCmpDepth bounds structural descent: lazily-evaluated types can expand
+// forever (e.g. `deep: MB<MB<U>>`), which both implementations represent
+// lazily but an eager comparator would chase without end.
+const maxCmpDepth = 9
 
 func (cc *cmpCtx) fail(path, format string, args ...any) {
 	cc.mismatches++
@@ -157,10 +163,47 @@ func (cc *cmpCtx) compare(path string, want *checker.Type, got TypeIndex) {
 	if cc.memo[key] {
 		return
 	}
+	if cc.depth >= maxCmpDepth {
+		return
+	}
+	cc.depth++
+	defer func() { cc.depth-- }()
 	cc.memo[key] = true
 	cc.compared++
 
 	switch {
+	case want.Flags()&checker.TypeFlagsTypeParameter != 0:
+		if !ta.IsTypeParameter(got) {
+			cc.fail(path, "oracle type parameter, arena %s", descArenaType(ta, got))
+			return
+		}
+		// The this-type's symbol is the owning interface; ordinary type
+		// parameters carry SymbolFlagsTypeParameter.
+		wantThis := want.Symbol() != nil && want.Symbol().Flags&ast.SymbolFlagsTypeParameter == 0
+		gotThis := ta.TypeParam(got).IsThisType
+		if wantThis != gotThis {
+			cc.fail(path, "this-type-ness: oracle %v, arena %v", wantThis, gotThis)
+			return
+		}
+		wname := ""
+		if want.Symbol() != nil {
+			wname = want.Symbol().Name
+		}
+		if gname := cc.tr.ps.NameOf(ta.Types[got].Symbol); wname != gname {
+			cc.fail(path, "type parameter symbol: oracle %q, arena %q", wname, gname)
+		}
+		oc := cc.c.GetConstraintOfTypeParameter(want)
+		var ac TypeIndex
+		if gotThis {
+			ac = ta.TypeParam(got).Constraint
+		} else {
+			ac = cc.tr.ConstraintOfTypeParameter(got)
+		}
+		if (oc == nil) != (ac == 0) {
+			cc.fail(path, "constraint presence: oracle %v, arena %v", oc != nil, ac != 0)
+		} else if oc != nil {
+			cc.compare(path+"<:", oc, ac)
+		}
 	case want.Flags()&checker.TypeFlagsObject != 0:
 		if !ta.IsObject(got) {
 			cc.fail(path, "oracle object type, arena %s", descArenaType(ta, got))

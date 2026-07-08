@@ -341,6 +341,7 @@ func TestTypeArenaPointerFree(t *testing.T) {
 	for _, p := range []any{
 		TypeData{}, LiteralTypeSoa{}, UnionTypeSoa{}, IntrinsicTypeSoa{}, UnsupportedTypeSoa{},
 		ObjectTypeSoa{}, SignatureSoa{}, IndexInfoSoa{},
+		TypeParameterSoa{}, MapperSoa{},
 	} {
 		typ := reflect.TypeOf(p)
 		check(t, typ, typ.Name())

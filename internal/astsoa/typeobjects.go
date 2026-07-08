@@ -14,37 +14,14 @@ import (
 
 // ── declared types (checker.getDeclaredTypeOfClassOrInterface subset) ──────
 
-// DeclaredTypeOfInterface returns the declared type of a non-generic,
-// heritage-free, this-less interface symbol. The type is cached before
+// DeclaredTypeOfInterface returns the declared type of an interface symbol
+// (checker.getDeclaredTypeOfClassOrInterface). The type is cached before
 // members resolve, so recursive and mutually recursive interfaces terminate.
 func (tr *TypeResolver) DeclaredTypeOfInterface(sym SymbolRef) TypeIndex {
 	if t, ok := tr.declared[sym]; ok {
 		return t
 	}
-	for _, d := range tr.ps.DeclsOf(sym) {
-		a := tr.fileArena(d.Arena)
-		if a.Kind(d.Node) != ast.KindInterfaceDeclaration {
-			continue
-		}
-		decl := a.AsInterfaceDeclaration(d.Node)
-		switch {
-		case decl.TypeParameters != 0:
-			t := tr.ta.Unsupported("generic-interface")
-			tr.declared[sym] = t
-			return t
-		case decl.HeritageClauses != 0:
-			t := tr.ta.Unsupported("heritage")
-			tr.declared[sym] = t
-			return t
-		case a.Flags(d.Node)&ast.NodeFlagsContainsThis != 0:
-			// The checker gives such interfaces a this-type and the
-			// ObjectFlagsReference shape (isThislessInterface).
-			t := tr.ta.Unsupported("this-interface")
-			tr.declared[sym] = t
-			return t
-		}
-	}
-	t := tr.ta.NewObjectType(checker.ObjectFlagsInterface, sym)
+	t := tr.buildDeclaredInterface(sym)
 	tr.declared[sym] = t
 	return t
 }
@@ -147,16 +124,31 @@ func (tr *TypeResolver) ResolveMembers(t TypeIndex) {
 		return
 	}
 	tr.ta.Object(t).Resolved = true
+	td := tr.ta.Types[t]
+	switch {
+	case td.ObjectFlags&checker.ObjectFlagsReference != 0:
+		tr.resolveTypeReferenceMembers(t)
+	case td.ObjectFlags&checker.ObjectFlagsInstantiated != 0:
+		tr.resolveInstantiatedAnonymousMembers(t)
+	case td.ObjectFlags&checker.ObjectFlagsInterface != 0:
+		// Plain (this-less, non-generic) interface, possibly with heritage
+		// (resolveClassOrInterfaceMembers with empty parameters).
+		tr.resolveObjectMembersWith(t, t, nil, nil)
+	default:
+		props, callSigs, ctorSigs, indexInfos := tr.declaredMembersOf(t)
+		tr.setMembers(t, props, callSigs, ctorSigs, indexInfos)
+	}
+}
+
+// declaredMembersOf materializes members straight from the owning symbol's
+// tables (resolveDeclaredMembers / the non-instantiated arms of
+// resolveAnonymousTypeMembers).
+func (tr *TypeResolver) declaredMembersOf(t TypeIndex) (props []SymbolRef, callSigs, ctorSigs []SigIndex, indexInfos []IndexInfoSoa) {
 	sym := tr.ta.Types[t].Symbol
 	if sym.Sym == 0 {
-		return
+		return nil, nil, nil, nil
 	}
 	flags := tr.ps.FlagsOf(sym)
-
-	var props []SymbolRef
-	var callSigs, ctorSigs []SigIndex
-	var indexInfos []IndexInfoSoa
-
 	if flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
 		// resolveAnonymousTypeMembers "combinations of function..." branch:
 		// members come from exports (empty for interface methods), call
@@ -167,19 +159,23 @@ func (tr *TypeResolver) ResolveMembers(t TypeIndex) {
 			}
 		})
 		callSigs = tr.signaturesOfSymbol(sym)
-	} else {
-		members := tr.ps.membersOf(sym)
-		tr.handleEntries(members, func(g GStrIndex, ref SymbolRef) {
-			if tr.isNamedMember(g, ref) {
-				props = append(props, ref)
-			}
-		})
-		callSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameCall)))
-		ctorSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameNew)))
-		indexInfos = tr.indexInfosOfSymbol(sym)
+		return props, callSigs, nil, nil
 	}
+	members := tr.ps.membersOf(sym)
+	tr.handleEntries(members, func(g GStrIndex, ref SymbolRef) {
+		if tr.isNamedMember(g, ref) {
+			props = append(props, ref)
+		}
+	})
+	callSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameCall)))
+	ctorSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameNew)))
+	indexInfos = tr.indexInfosOfSymbol(sym)
+	return props, callSigs, ctorSigs, indexInfos
+}
 
-	// Write the spans, re-fetching the payload after any slab appends.
+// setMembers writes the resolved spans, re-fetching the payload after any
+// slab appends.
+func (tr *TypeResolver) setMembers(t TypeIndex, props []SymbolRef, callSigs, ctorSigs []SigIndex, indexInfos []IndexInfoSoa) {
 	callStart := uint32(len(tr.ta.SigLists))
 	tr.ta.SigLists = append(tr.ta.SigLists, callSigs...)
 	ctorStart := uint32(len(tr.ta.SigLists))
@@ -194,6 +190,177 @@ func (tr *TypeResolver) ResolveMembers(t TypeIndex) {
 	o.CallStart, o.CallCount = callStart, uint32(len(callSigs))
 	o.CtorStart, o.CtorCount = ctorStart, uint32(len(ctorSigs))
 	o.IndexStart, o.IndexCount = indexStart, uint32(len(indexInfos))
+}
+
+// resolveDeclaredMembers materializes an interface target's declared members
+// once (checker.resolveDeclaredMembers), before per-instantiation mapping.
+func (tr *TypeResolver) resolveDeclaredMembers(target TypeIndex) {
+	if tr.ta.Object(target).DeclResolved {
+		return
+	}
+	tr.ta.Object(target).DeclResolved = true
+	props, callSigs, ctorSigs, indexInfos := tr.declaredMembersOf(target)
+
+	dCallStart := uint32(len(tr.ta.SigLists))
+	tr.ta.SigLists = append(tr.ta.SigLists, callSigs...)
+	dCtorStart := uint32(len(tr.ta.SigLists))
+	tr.ta.SigLists = append(tr.ta.SigLists, ctorSigs...)
+	dPropsStart := uint32(len(tr.ta.PropLists))
+	tr.ta.PropLists = append(tr.ta.PropLists, props...)
+	dIndexStart := uint32(len(tr.ta.IndexInfoList))
+	tr.ta.IndexInfoList = append(tr.ta.IndexInfoList, indexInfos...)
+
+	o := tr.ta.Object(target)
+	o.DeclPropsStart, o.DeclPropsCount = dPropsStart, uint32(len(props))
+	o.DeclCallStart, o.DeclCallCount = dCallStart, uint32(len(callSigs))
+	o.DeclCtorStart, o.DeclCtorCount = dCtorStart, uint32(len(ctorSigs))
+	o.DeclIndexStart, o.DeclIndexCount = dIndexStart, uint32(len(indexInfos))
+}
+
+// resolveTypeReferenceMembers mirrors checker.resolveTypeReferenceMembers.
+func (tr *TypeResolver) resolveTypeReferenceMembers(t TypeIndex) {
+	ta := tr.ta
+	source := ta.Object(t).Target
+	so := ta.Object(source)
+	params := slices.Clone(ta.listSpan(so.AllTPStart, so.AllTPCount))
+	args := slices.Clone(ta.typeArgsOf(t))
+	if len(args) == len(params)-1 {
+		args = append(args, t) // pad with the this-argument
+	}
+	tr.resolveObjectMembersWith(t, source, params, args)
+}
+
+// resolveObjectMembersWith mirrors checker.resolveObjectTypeMembers
+// (including base-type inheritance).
+func (tr *TypeResolver) resolveObjectMembersWith(t, source TypeIndex, params, args []TypeIndex) {
+	ta := tr.ta
+	tr.resolveDeclaredMembers(source)
+
+	so := ta.Object(source)
+	declProps := slices.Clone(ta.PropLists[so.DeclPropsStart : so.DeclPropsStart+so.DeclPropsCount])
+	declCalls := slices.Clone(ta.SigLists[so.DeclCallStart : so.DeclCallStart+so.DeclCallCount])
+	declCtors := slices.Clone(ta.SigLists[so.DeclCtorStart : so.DeclCtorStart+so.DeclCtorCount])
+	declIndex := slices.Clone(ta.IndexInfoList[so.DeclIndexStart : so.DeclIndexStart+so.DeclIndexCount])
+
+	var mapper MapperIndex
+	props := declProps
+	callSigs := declCalls
+	ctorSigs := declCtors
+	indexInfos := declIndex
+	if !typeListEqual(params, args) {
+		mapper = ta.NewArrayMapper(params, args)
+		props = make([]SymbolRef, len(declProps))
+		for i, p := range declProps {
+			props[i] = tr.instantiateSymbol(p, mapper)
+		}
+		callSigs = tr.instantiateSignatures(declCalls, mapper)
+		ctorSigs = tr.instantiateSignatures(declCtors, mapper)
+		indexInfos = tr.instantiateIndexInfos(declIndex, mapper)
+	}
+
+	bases := tr.baseTypesOf(source)
+	if len(bases) != 0 {
+		// Write own members first so recursive lookups during base
+		// resolution see them (the checker's UnresolvedMembers dance).
+		tr.setMembers(t, props, callSigs, ctorSigs, indexInfos)
+		var thisArg TypeIndex
+		if len(args) != 0 {
+			thisArg = args[len(args)-1]
+		}
+		names := map[GStrIndex]bool{}
+		for _, p := range props {
+			names[tr.ps.nameOf(p)] = true
+		}
+		for _, base := range bases {
+			ib := base
+			if thisArg != 0 {
+				ib = tr.getTypeWithThisArgument(tr.InstantiateType(base, mapper), thisArg)
+			}
+			tr.ResolveMembers(ib)
+			if ta.IsObject(ib) {
+				for _, p := range ta.Props(ib) {
+					if n := tr.ps.nameOf(p); !names[n] {
+						names[n] = true
+						props = append(props, p)
+					}
+				}
+				callSigs = append(callSigs, ta.CallSignatures(ib)...)
+				ctorSigs = append(ctorSigs, ta.ConstructSignatures(ib)...)
+				for _, info := range ta.IndexInfos(ib) {
+					if !findIndexInfoSoa(indexInfos, info.Key) {
+						indexInfos = append(indexInfos, info)
+					}
+				}
+			}
+		}
+	}
+	tr.setMembers(t, props, callSigs, ctorSigs, indexInfos)
+}
+
+// resolveInstantiatedAnonymousMembers mirrors the instantiated branch of
+// checker.resolveAnonymousTypeMembers.
+func (tr *TypeResolver) resolveInstantiatedAnonymousMembers(t TypeIndex) {
+	ta := tr.ta
+	o := ta.Object(t)
+	target, mapper := o.Target, o.Mapper
+	tr.ResolveMembers(target)
+
+	srcProps := slices.Clone(ta.Props(target))
+	props := make([]SymbolRef, len(srcProps))
+	for i, p := range srcProps {
+		props[i] = tr.instantiateSymbol(p, mapper)
+	}
+	callSigs := tr.instantiateSignatures(slices.Clone(ta.CallSignatures(target)), mapper)
+	ctorSigs := tr.instantiateSignatures(slices.Clone(ta.ConstructSignatures(target)), mapper)
+	indexInfos := tr.instantiateIndexInfos(slices.Clone(ta.IndexInfos(target)), mapper)
+	tr.setMembers(t, props, callSigs, ctorSigs, indexInfos)
+}
+
+// instantiateSignatures / instantiateSignature mirror the checker
+// (simplified: signature type parameters are not fresh-cloned; generic
+// method constraints re-fix is out of slice scope).
+func (tr *TypeResolver) instantiateSignatures(sigs []SigIndex, m MapperIndex) []SigIndex {
+	if len(sigs) == 0 {
+		return nil
+	}
+	out := make([]SigIndex, len(sigs))
+	for i, s := range sigs {
+		out[i] = tr.instantiateSignature(s, m)
+	}
+	return out
+}
+
+func (tr *TypeResolver) instantiateSignature(s SigIndex, m MapperIndex) SigIndex {
+	sig := tr.ta.Sigs[s] // copy
+	params := slices.Clone(tr.ta.ParamLists[sig.ParamStart : sig.ParamStart+sig.ParamCount])
+	for i, p := range params {
+		params[i] = tr.instantiateSymbol(p, m)
+	}
+	start := uint32(len(tr.ta.ParamLists))
+	tr.ta.ParamLists = append(tr.ta.ParamLists, params...)
+	ns := SigIndex(len(tr.ta.Sigs))
+	tr.ta.Sigs = append(tr.ta.Sigs, SignatureSoa{
+		Flags:      sig.Flags & checker.SignatureFlagsPropagatingFlags,
+		Decl:       sig.Decl,
+		ParamStart: start,
+		ParamCount: uint32(len(params)),
+		ThisParam:  tr.instantiateSymbol(sig.ThisParam, m),
+		MinArgs:    sig.MinArgs,
+		Target:     s,
+		Mapper:     m,
+	})
+	return ns
+}
+
+func (tr *TypeResolver) instantiateIndexInfos(infos []IndexInfoSoa, m MapperIndex) []IndexInfoSoa {
+	if len(infos) == 0 {
+		return nil
+	}
+	out := make([]IndexInfoSoa, len(infos))
+	for i, info := range infos {
+		out[i] = IndexInfoSoa{Key: info.Key, Value: tr.InstantiateType(info.Value, m), IsReadonly: info.IsReadonly}
+	}
+	return out
 }
 
 // isNamedMember mirrors checker.isNamedMember: value symbols whose name is
@@ -220,6 +387,10 @@ func (tr *TypeResolver) TypeOfMember(sym SymbolRef) TypeIndex {
 }
 
 func (tr *TypeResolver) typeOfMemberWorker(sym SymbolRef) TypeIndex {
+	if info, ok := tr.instSyms[sym]; ok {
+		// checker.getTypeOfInstantiatedSymbol: instantiate the target's type.
+		return tr.InstantiateType(tr.typeOfTargetSymbol(info.target), info.mapper)
+	}
 	flags := tr.ps.FlagsOf(sym)
 	if flags&ast.SymbolFlagsMethod != 0 {
 		// getTypeOfFuncClassEnumModule: an anonymous type owned by the
@@ -440,14 +611,18 @@ func (tr *TypeResolver) ReturnTypeOfSignature(s SigIndex) TypeIndex {
 	if tr.ta.Sigs[s].Return != 0 {
 		return tr.ta.Sigs[s].Return
 	}
-	d := tr.ta.Sigs[s].Decl
 	var t TypeIndex
-	if rt := tr.declReturnTypeNode(d); rt != 0 {
-		t = tr.TypeFromTypeNode(NodeRef{Arena: d.Arena, Node: rt})
-	} else if tr.declBody(d) == 0 {
-		t = tr.ta.AnyType
-	} else {
-		t = tr.ta.Unsupported("return-inference")
+	if target := tr.ta.Sigs[s].Target; target != 0 {
+		// Instantiated signature: instantiate the target's return type.
+		t = tr.InstantiateType(tr.ReturnTypeOfSignature(target), tr.ta.Sigs[s].Mapper)
+	} else if d := tr.ta.Sigs[s].Decl; true {
+		if rt := tr.declReturnTypeNode(d); rt != 0 {
+			t = tr.TypeFromTypeNode(NodeRef{Arena: d.Arena, Node: rt})
+		} else if tr.declBody(d) == 0 {
+			t = tr.ta.AnyType
+		} else {
+			t = tr.ta.Unsupported("return-inference")
+		}
 	}
 	tr.ta.Sigs[s].Return = t
 	return t
@@ -463,7 +638,20 @@ func (tr *TypeResolver) TypeOfParameter(sym SymbolRef) TypeIndex {
 	return t
 }
 
+// typeOfTargetSymbol routes an instantiation target to the right resolver
+// by its declaration kind.
+func (tr *TypeResolver) typeOfTargetSymbol(sym SymbolRef) TypeIndex {
+	decl := tr.ps.ValueDeclOf(sym)
+	if decl.Node != 0 && tr.ps.kindOf(decl) == ast.KindParameter {
+		return tr.TypeOfParameter(sym)
+	}
+	return tr.TypeOfMember(sym)
+}
+
 func (tr *TypeResolver) typeOfParameterWorker(sym SymbolRef) TypeIndex {
+	if info, ok := tr.instSyms[sym]; ok {
+		return tr.InstantiateType(tr.typeOfTargetSymbol(info.target), info.mapper)
+	}
 	decl := tr.ps.ValueDeclOf(sym)
 	if decl.Node == 0 {
 		return tr.ta.Unsupported("param:no-decl")

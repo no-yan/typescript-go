@@ -20,6 +20,7 @@ const (
 	typeKindLiteral
 	typeKindUnion
 	typeKindObject
+	typeKindTypeParameter
 	typeKindUnsupported
 )
 
@@ -64,17 +65,69 @@ type IntrinsicTypeSoa struct {
 	Name GStrIndex
 }
 
-// ObjectTypeSoa is the payload of interfaces and anonymous object types
-// (type literals, function/constructor type nodes, method types). Members
-// come from the symbol in TypeData.Symbol and are materialized lazily into
-// the Props/SigLists/IndexInfoList slabs, mirroring the checker's deferred
-// resolveStructuredTypeMembers.
+// ObjectTypeSoa is the payload of interfaces, type references, and anonymous
+// object types (type literals, function/constructor type nodes, method
+// types). Members come from the symbol in TypeData.Symbol and are
+// materialized lazily into the Props/SigLists/IndexInfoList slabs, mirroring
+// the checker's deferred resolveStructuredTypeMembers.
 type ObjectTypeSoa struct {
 	Resolved               bool
 	PropsStart, PropsCount uint32 // span in TypeArena.PropLists
 	CallStart, CallCount   uint32 // span in TypeArena.SigLists
 	CtorStart, CtorCount   uint32 // span in TypeArena.SigLists
 	IndexStart, IndexCount uint32 // span in TypeArena.IndexInfoList
+
+	// Generics (third slice). For declared interfaces with the reference
+	// shape (checker.getDeclaredTypeOfClassOrInterface), Target is the type
+	// itself, AllTPs spans allTypeParameters (this-type last), and Args
+	// spans resolvedTypeArguments. For type references, Target is the
+	// generic interface and Args spans the type arguments. For instantiated
+	// anonymous types, Target is the uninstantiated type and Mapper the
+	// combined mapper.
+	Target                 TypeIndex
+	ThisType               TypeIndex
+	AllTPStart, AllTPCount uint32 // span in TypeArena.TypeLists
+	OuterCount             uint32
+	ArgsStart, ArgsCount   uint32 // span in TypeArena.TypeLists
+	Mapper                 MapperIndex
+	BasesStart, BasesCount uint32 // span in TypeArena.TypeLists (resolvedBaseTypes)
+	BasesResolved          bool
+
+	// Declared members of an interface target (resolveDeclaredMembers),
+	// before per-instantiation mapping. Valid when DeclResolved.
+	DeclResolved                   bool
+	DeclPropsStart, DeclPropsCount uint32
+	DeclCallStart, DeclCallCount   uint32
+	DeclCtorStart, DeclCtorCount   uint32
+	DeclIndexStart, DeclIndexCount uint32
+}
+
+// TypeParameterSoa mirrors checker.TypeParameter for the slice scope:
+// constraints resolve lazily from the declaration.
+type TypeParameterSoa struct {
+	IsThisType         bool
+	ConstraintResolved bool
+	Constraint         TypeIndex // valid when ConstraintResolved (0 = no constraint)
+}
+
+// MapperIndex identifies a type mapper within a TypeArena. 0 is the nil
+// mapper (identity).
+type MapperIndex uint32
+
+type mapperKind uint8
+
+const (
+	mapperArray     mapperKind = iota // sources/targets spans (checker newTypeMapper)
+	mapperComposite                   // m1 then instantiate with m2 (checker combineTypeMappers)
+)
+
+// MapperSoa is a pointer-free type mapper: either parallel source/target
+// spans in TypeLists, or a composition of two mappers.
+type MapperSoa struct {
+	Kind               mapperKind
+	SrcStart, TgtStart uint32 // spans in TypeArena.TypeLists (same Count)
+	Count              uint32
+	M1, M2             MapperIndex
 }
 
 // SigIndex identifies a signature within a TypeArena. 0 is the nil signature.
@@ -82,7 +135,7 @@ type SigIndex uint32
 
 // SignatureSoa mirrors checker.Signature for the declared-type slice:
 // parameters are symbol refs, the return type resolves lazily from the
-// annotation.
+// annotation (or, for instantiated signatures, from Target through Mapper).
 type SignatureSoa struct {
 	Flags                  checker.SignatureFlags
 	Decl                   NodeRef
@@ -90,6 +143,8 @@ type SignatureSoa struct {
 	ThisParam              SymbolRef
 	MinArgs                uint32
 	Return                 TypeIndex // 0 = not yet resolved
+	Target                 SigIndex  // instantiated signatures: the source signature
+	Mapper                 MapperIndex
 }
 
 // IndexInfoSoa mirrors checker.IndexInfo without the declaration pointer.
@@ -115,13 +170,15 @@ type bigintKey struct {
 type TypeArena struct {
 	ps *ProgramSymbols
 
-	Types        []TypeData
-	TypeLists    []TypeIndex
-	pIntrinsic   []IntrinsicTypeSoa
-	pLiteral     []LiteralTypeSoa
-	pUnion       []UnionTypeSoa
-	pObject      []ObjectTypeSoa
-	pUnsupported []UnsupportedTypeSoa
+	Types          []TypeData
+	TypeLists      []TypeIndex
+	pIntrinsic     []IntrinsicTypeSoa
+	pLiteral       []LiteralTypeSoa
+	pUnion         []UnionTypeSoa
+	pObject        []ObjectTypeSoa
+	pTypeParameter []TypeParameterSoa
+	pUnsupported   []UnsupportedTypeSoa
+	Mappers        []MapperSoa
 
 	// Structured-type slabs (all pointer-free).
 	Sigs          []SignatureSoa
@@ -137,6 +194,13 @@ type TypeArena struct {
 	bigintLits map[bigintKey]TypeIndex
 	unions     map[uint64][]TypeIndex
 	unsupp     map[GStrIndex]TypeIndex
+
+	// Instantiation caches (integer keys — noscan buckets, mirroring the
+	// checker's per-target instantiations maps keyed by type-list hashes).
+	// Values are candidate lists; hash collisions resolve by comparing spans.
+	refInsts  map[instKey][]TypeIndex // type references by (target, args-hash)
+	anonInsts map[instKey][]TypeIndex // anonymous instantiations by (target, args-hash)
+	instCache map[instPair]TypeIndex  // instantiateType memo by (type, mapper)
 
 	// Intrinsics, in the checker's creation order.
 	AnyType          TypeIndex
@@ -160,20 +224,25 @@ type TypeArena struct {
 
 func NewTypeArena(ps *ProgramSymbols) *TypeArena {
 	ta := &TypeArena{
-		ps:           ps,
-		Types:        make([]TypeData, 1), // 0 = nil
-		TypeLists:    make([]TypeIndex, 1),
-		pIntrinsic:   make([]IntrinsicTypeSoa, 1),
-		pLiteral:     make([]LiteralTypeSoa, 1),
-		pUnion:       make([]UnionTypeSoa, 1),
-		pObject:      make([]ObjectTypeSoa, 1),
-		pUnsupported: make([]UnsupportedTypeSoa, 1),
-		Sigs:         make([]SignatureSoa, 1),
-		numberLits:   make(map[uint64]TypeIndex),
-		stringLits:   make(map[GStrIndex]TypeIndex),
-		bigintLits:   make(map[bigintKey]TypeIndex),
-		unions:       make(map[uint64][]TypeIndex),
-		unsupp:       make(map[GStrIndex]TypeIndex),
+		ps:             ps,
+		Types:          make([]TypeData, 1), // 0 = nil
+		TypeLists:      make([]TypeIndex, 1),
+		pIntrinsic:     make([]IntrinsicTypeSoa, 1),
+		pLiteral:       make([]LiteralTypeSoa, 1),
+		pUnion:         make([]UnionTypeSoa, 1),
+		pObject:        make([]ObjectTypeSoa, 1),
+		pTypeParameter: make([]TypeParameterSoa, 1),
+		pUnsupported:   make([]UnsupportedTypeSoa, 1),
+		Mappers:        make([]MapperSoa, 1),
+		Sigs:           make([]SignatureSoa, 1),
+		numberLits:     make(map[uint64]TypeIndex),
+		stringLits:     make(map[GStrIndex]TypeIndex),
+		bigintLits:     make(map[bigintKey]TypeIndex),
+		unions:         make(map[uint64][]TypeIndex),
+		unsupp:         make(map[GStrIndex]TypeIndex),
+		refInsts:       make(map[instKey][]TypeIndex),
+		anonInsts:      make(map[instKey][]TypeIndex),
+		instCache:      make(map[instPair]TypeIndex),
 	}
 	// Mirror the checker's intrinsic initialization order (checker.go:975+)
 	// for the intrinsics inside this slice's scope.
