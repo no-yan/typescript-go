@@ -1,0 +1,462 @@
+package astsoa
+
+import (
+	"encoding/binary"
+	"math"
+
+	"github.com/microsoft/typescript-go/internal/checker"
+	"github.com/microsoft/typescript-go/internal/jsnum"
+	"github.com/zeebo/xxh3"
+)
+
+// TypeIndex identifies a type within a TypeArena. 0 is the nil type.
+type TypeIndex uint32
+
+// typeKind selects the payload slice for a TypeData entry.
+type typeKind uint8
+
+const (
+	typeKindIntrinsic typeKind = iota
+	typeKindLiteral
+	typeKindUnion
+	typeKindUnsupported
+)
+
+// TypeData is the per-type fixed-size record. It contains no pointers.
+type TypeData struct {
+	Flags       checker.TypeFlags
+	ObjectFlags checker.ObjectFlags
+	Symbol      SymbolRef
+	Kind        typeKind
+	Payload     uint32
+}
+
+type literalKind uint8
+
+const (
+	litNumber literalKind = iota
+	litString
+	litBoolean
+	litBigInt
+)
+
+// LiteralTypeSoa mirrors checker.LiteralType without pointers. The value is
+// encoded by kind: numbers as float64 bits, strings and bigint digits as
+// GStrIndex, booleans in BoolVal. Fresh/Regular mirror the checker's
+// freshness pairing (a type is fresh iff Fresh == its own index).
+type LiteralTypeSoa struct {
+	Kind    literalKind
+	BoolVal bool
+	Neg     bool // bigint sign
+	NumBits uint64
+	Str     GStrIndex
+	Fresh   TypeIndex
+	Regular TypeIndex
+}
+
+// UnionTypeSoa's members are a span in TypeArena.TypeLists.
+type UnionTypeSoa struct {
+	Start, Count uint32
+}
+
+type IntrinsicTypeSoa struct {
+	Name GStrIndex
+}
+
+// UnsupportedTypeSoa marks constructs outside the current vertical slice;
+// lockstep tests count these as skips rather than comparing them.
+type UnsupportedTypeSoa struct {
+	Reason GStrIndex
+}
+
+type bigintKey struct {
+	digits GStrIndex
+	neg    bool
+}
+
+// TypeArena holds one check run's types as pointer-free arrays, mirroring
+// the checker's per-Checker type universe (design doc §7 follow-up: the
+// type world was measured at ~2/3 of checked-state scan cost).
+type TypeArena struct {
+	ps *ProgramSymbols
+
+	Types        []TypeData
+	TypeLists    []TypeIndex
+	pIntrinsic   []IntrinsicTypeSoa
+	pLiteral     []LiteralTypeSoa
+	pUnion       []UnionTypeSoa
+	pUnsupported []UnsupportedTypeSoa
+
+	// Interning tables. Integer keys/values keep the buckets noscan.
+	numberLits map[uint64]TypeIndex
+	nanLit     TypeIndex
+	stringLits map[GStrIndex]TypeIndex
+	bigintLits map[bigintKey]TypeIndex
+	unions     map[uint64][]TypeIndex
+	unsupp     map[GStrIndex]TypeIndex
+
+	// Intrinsics, in the checker's creation order.
+	AnyType          TypeIndex
+	ErrorType        TypeIndex
+	UnknownType      TypeIndex
+	UndefinedType    TypeIndex
+	NullType         TypeIndex
+	StringType       TypeIndex
+	NumberType       TypeIndex
+	BigintType       TypeIndex
+	RegularFalseType TypeIndex
+	FalseType        TypeIndex
+	RegularTrueType  TypeIndex
+	TrueType         TypeIndex
+	BooleanType      TypeIndex
+	ESSymbolType     TypeIndex
+	VoidType         TypeIndex
+	NeverType        TypeIndex
+	NonPrimitiveType TypeIndex
+}
+
+func NewTypeArena(ps *ProgramSymbols) *TypeArena {
+	ta := &TypeArena{
+		ps:           ps,
+		Types:        make([]TypeData, 1), // 0 = nil
+		TypeLists:    make([]TypeIndex, 1),
+		pIntrinsic:   make([]IntrinsicTypeSoa, 1),
+		pLiteral:     make([]LiteralTypeSoa, 1),
+		pUnion:       make([]UnionTypeSoa, 1),
+		pUnsupported: make([]UnsupportedTypeSoa, 1),
+		numberLits:   make(map[uint64]TypeIndex),
+		stringLits:   make(map[GStrIndex]TypeIndex),
+		bigintLits:   make(map[bigintKey]TypeIndex),
+		unions:       make(map[uint64][]TypeIndex),
+		unsupp:       make(map[GStrIndex]TypeIndex),
+	}
+	// Mirror the checker's intrinsic initialization order (checker.go:975+)
+	// for the intrinsics inside this slice's scope.
+	ta.AnyType = ta.newIntrinsic(checker.TypeFlagsAny, "any")
+	ta.ErrorType = ta.newIntrinsic(checker.TypeFlagsAny, "error")
+	ta.UnknownType = ta.newIntrinsic(checker.TypeFlagsUnknown, "unknown")
+	ta.UndefinedType = ta.newIntrinsic(checker.TypeFlagsUndefined, "undefined")
+	ta.NullType = ta.newIntrinsic(checker.TypeFlagsNull, "null")
+	ta.StringType = ta.newIntrinsic(checker.TypeFlagsString, "string")
+	ta.NumberType = ta.newIntrinsic(checker.TypeFlagsNumber, "number")
+	ta.BigintType = ta.newIntrinsic(checker.TypeFlagsBigInt, "bigint")
+	ta.RegularFalseType, ta.FalseType = ta.newBooleanPair(false)
+	ta.RegularTrueType, ta.TrueType = ta.newBooleanPair(true)
+	ta.BooleanType = ta.GetUnionType([]TypeIndex{ta.RegularFalseType, ta.RegularTrueType})
+	ta.ESSymbolType = ta.newIntrinsic(checker.TypeFlagsESSymbol, "symbol")
+	ta.VoidType = ta.newIntrinsic(checker.TypeFlagsVoid, "void")
+	ta.NeverType = ta.newIntrinsic(checker.TypeFlagsNever, "never")
+	ta.NonPrimitiveType = ta.newIntrinsic(checker.TypeFlagsNonPrimitive, "object")
+	return ta
+}
+
+func (ta *TypeArena) newType(flags checker.TypeFlags, objectFlags checker.ObjectFlags, kind typeKind, payload uint32) TypeIndex {
+	i := TypeIndex(len(ta.Types))
+	ta.Types = append(ta.Types, TypeData{Flags: flags, ObjectFlags: objectFlags, Kind: kind, Payload: payload})
+	return i
+}
+
+func (ta *TypeArena) newIntrinsic(flags checker.TypeFlags, name string) TypeIndex {
+	p := uint32(len(ta.pIntrinsic))
+	ta.pIntrinsic = append(ta.pIntrinsic, IntrinsicTypeSoa{Name: ta.ps.Intern(name)})
+	return ta.newType(flags, checker.ObjectFlagsNone, typeKindIntrinsic, p)
+}
+
+// Flags returns a type's flags.
+func (ta *TypeArena) Flags(t TypeIndex) checker.TypeFlags { return ta.Types[t].Flags }
+
+// Literal returns a literal type's payload.
+func (ta *TypeArena) Literal(t TypeIndex) *LiteralTypeSoa { return &ta.pLiteral[ta.Types[t].Payload] }
+
+// UnionMembers returns a union type's members.
+func (ta *TypeArena) UnionMembers(t TypeIndex) []TypeIndex {
+	u := ta.pUnion[ta.Types[t].Payload]
+	return ta.TypeLists[u.Start : u.Start+u.Count]
+}
+
+// IsUnsupported reports whether t is outside the ported scope, with the
+// reason recorded at creation.
+func (ta *TypeArena) IsUnsupported(t TypeIndex) (string, bool) {
+	if ta.Types[t].Kind != typeKindUnsupported {
+		return "", false
+	}
+	return ta.ps.GString(ta.pUnsupported[ta.Types[t].Payload].Reason), true
+}
+
+// Unsupported returns the interned marker type for an out-of-scope construct.
+func (ta *TypeArena) Unsupported(reason string) TypeIndex {
+	g := ta.ps.Intern(reason)
+	if t, ok := ta.unsupp[g]; ok {
+		return t
+	}
+	p := uint32(len(ta.pUnsupported))
+	ta.pUnsupported = append(ta.pUnsupported, UnsupportedTypeSoa{Reason: g})
+	t := ta.newType(0, 0, typeKindUnsupported, p)
+	ta.unsupp[g] = t
+	return t
+}
+
+// ── literal types (checker.go getXxxLiteralType / freshness) ───────────────
+
+func (ta *TypeArena) newLiteral(flags checker.TypeFlags, lit LiteralTypeSoa, regular TypeIndex) TypeIndex {
+	p := uint32(len(ta.pLiteral))
+	ta.pLiteral = append(ta.pLiteral, lit)
+	t := ta.newType(flags, checker.ObjectFlagsNone, typeKindLiteral, p)
+	if regular != 0 {
+		ta.pLiteral[p].Regular = regular
+	} else {
+		ta.pLiteral[p].Regular = t
+	}
+	return t
+}
+
+// newBooleanPair mirrors the regular/fresh true/false initialization where
+// both point at the fresh type via freshType.
+func (ta *TypeArena) newBooleanPair(v bool) (regular, fresh TypeIndex) {
+	regular = ta.newLiteral(checker.TypeFlagsBooleanLiteral, LiteralTypeSoa{Kind: litBoolean, BoolVal: v}, 0)
+	fresh = ta.newLiteral(checker.TypeFlagsBooleanLiteral, LiteralTypeSoa{Kind: litBoolean, BoolVal: v}, regular)
+	ta.pLiteral[ta.Types[regular].Payload].Fresh = fresh
+	ta.pLiteral[ta.Types[fresh].Payload].Fresh = fresh
+	return regular, fresh
+}
+
+func (ta *TypeArena) GetNumberLiteralType(value jsnum.Number) TypeIndex {
+	if value.IsNaN() {
+		if ta.nanLit == 0 {
+			ta.nanLit = ta.newLiteral(checker.TypeFlagsNumberLiteral, LiteralTypeSoa{Kind: litNumber, NumBits: math.Float64bits(float64(value))}, 0)
+		}
+		return ta.nanLit
+	}
+	bits := math.Float64bits(float64(value))
+	if t, ok := ta.numberLits[bits]; ok {
+		return t
+	}
+	t := ta.newLiteral(checker.TypeFlagsNumberLiteral, LiteralTypeSoa{Kind: litNumber, NumBits: bits}, 0)
+	ta.numberLits[bits] = t
+	return t
+}
+
+func (ta *TypeArena) GetStringLiteralType(value string) TypeIndex {
+	g := ta.ps.Intern(value)
+	if t, ok := ta.stringLits[g]; ok {
+		return t
+	}
+	t := ta.newLiteral(checker.TypeFlagsStringLiteral, LiteralTypeSoa{Kind: litString, Str: g}, 0)
+	ta.stringLits[g] = t
+	return t
+}
+
+func (ta *TypeArena) GetBigIntLiteralType(value jsnum.PseudoBigInt) TypeIndex {
+	key := bigintKey{digits: ta.ps.Intern(value.Base10Value), neg: value.Negative}
+	if t, ok := ta.bigintLits[key]; ok {
+		return t
+	}
+	t := ta.newLiteral(checker.TypeFlagsBigIntLiteral, LiteralTypeSoa{Kind: litBigInt, Str: key.digits, Neg: key.neg}, 0)
+	ta.bigintLits[key] = t
+	return t
+}
+
+// GetFreshTypeOfLiteralType mirrors checker.getFreshTypeOfLiteralType.
+func (ta *TypeArena) GetFreshTypeOfLiteralType(t TypeIndex) TypeIndex {
+	if ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 {
+		p := ta.Types[t].Payload
+		if ta.pLiteral[p].Fresh == 0 {
+			lit := ta.pLiteral[p]
+			lit.Fresh = 0
+			f := ta.newLiteral(ta.Types[t].Flags, lit, t)
+			ta.pLiteral[ta.Types[f].Payload].Fresh = f
+			ta.Types[f].Symbol = ta.Types[t].Symbol
+			ta.pLiteral[p].Fresh = f
+		}
+		return ta.pLiteral[p].Fresh
+	}
+	return t
+}
+
+// GetRegularTypeOfLiteralType mirrors checker.getRegularTypeOfLiteralType
+// (the union branch is out of slice scope: annotations produce regulars).
+func (ta *TypeArena) GetRegularTypeOfLiteralType(t TypeIndex) TypeIndex {
+	if ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 {
+		return ta.pLiteral[ta.Types[t].Payload].Regular
+	}
+	return t
+}
+
+func (ta *TypeArena) isFresh(t TypeIndex) bool {
+	return ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 && ta.pLiteral[ta.Types[t].Payload].Fresh == t
+}
+
+// GetWidenedLiteralType mirrors checker.getWidenedLiteralType for the slice
+// scope (no enum literals).
+func (ta *TypeArena) GetWidenedLiteralType(t TypeIndex) TypeIndex {
+	flags := ta.Types[t].Flags
+	switch {
+	case flags&checker.TypeFlagsStringLiteral != 0 && ta.isFresh(t):
+		return ta.StringType
+	case flags&checker.TypeFlagsNumberLiteral != 0 && ta.isFresh(t):
+		return ta.NumberType
+	case flags&checker.TypeFlagsBigIntLiteral != 0 && ta.isFresh(t):
+		return ta.BigintType
+	case flags&checker.TypeFlagsBooleanLiteral != 0 && ta.isFresh(t):
+		return ta.BooleanType
+	case flags&checker.TypeFlagsUnion != 0:
+		members := ta.UnionMembers(t)
+		mapped := make([]TypeIndex, len(members))
+		for i, m := range members {
+			mapped[i] = ta.GetWidenedLiteralType(m)
+		}
+		return ta.GetUnionType(mapped)
+	}
+	return t
+}
+
+// ── union types (checker.go getUnionTypeWorker subset) ─────────────────────
+
+// GetUnionType mirrors checker.getUnionType with UnionReductionLiteral for
+// the slice scope: never elision, nested-union flattening, sorted dedup,
+// any/unknown collapse, literal-redundancy removal, fresh-vs-regular
+// reduction, and the boolean pair flag.
+func (ta *TypeArena) GetUnionType(types []TypeIndex) TypeIndex {
+	if len(types) == 0 {
+		return ta.NeverType
+	}
+	if len(types) == 1 {
+		return types[0]
+	}
+	var set []TypeIndex
+	var includes checker.TypeFlags
+	set, includes = ta.addTypesToUnion(set, includes, types)
+
+	if includes&checker.TypeFlagsAnyOrUnknown != 0 {
+		if includes&checker.TypeFlagsAny != 0 {
+			if includes&checker.TypeFlagsIncludesError != 0 {
+				return ta.ErrorType
+			}
+			return ta.AnyType
+		}
+		return ta.UnknownType
+	}
+	if includes&(checker.TypeFlagsEnum|checker.TypeFlagsLiteral|checker.TypeFlagsUniqueESSymbol|checker.TypeFlagsTemplateLiteral|checker.TypeFlagsStringMapping) != 0 ||
+		includes&checker.TypeFlagsVoid != 0 && includes&checker.TypeFlagsUndefined != 0 {
+		set = ta.removeRedundantLiteralTypes(set, includes)
+	}
+	if len(set) == 0 {
+		return ta.NeverType
+	}
+	if len(set) == 1 {
+		return set[0]
+	}
+
+	// Intern on the normalized member list.
+	var keyBytes []byte
+	for _, t := range set {
+		keyBytes = binary.LittleEndian.AppendUint32(keyBytes, uint32(t))
+	}
+	key := xxh3.Hash(keyBytes)
+	for _, cand := range ta.unions[key] {
+		if slicesEqual(ta.UnionMembers(cand), set) {
+			return cand
+		}
+	}
+
+	objectFlags := checker.ObjectFlagsNone
+	if includes&checker.TypeFlagsNotPrimitiveUnion == 0 {
+		objectFlags = checker.ObjectFlagsPrimitiveUnion
+	}
+	flags := checker.TypeFlagsUnion
+	if len(set) == 2 && ta.Types[set[0]].Flags&checker.TypeFlagsBooleanLiteral != 0 && ta.Types[set[1]].Flags&checker.TypeFlagsBooleanLiteral != 0 {
+		flags |= checker.TypeFlagsBoolean
+	}
+	start := uint32(len(ta.TypeLists))
+	ta.TypeLists = append(ta.TypeLists, set...)
+	p := uint32(len(ta.pUnion))
+	ta.pUnion = append(ta.pUnion, UnionTypeSoa{Start: start, Count: uint32(len(set))})
+	u := ta.newType(flags, objectFlags, typeKindUnion, p)
+	ta.unions[key] = append(ta.unions[key], u)
+	return u
+}
+
+func (ta *TypeArena) addTypesToUnion(set []TypeIndex, includes checker.TypeFlags, types []TypeIndex) ([]TypeIndex, checker.TypeFlags) {
+	var last TypeIndex
+	for _, t := range types {
+		if t != last {
+			if ta.Types[t].Flags&checker.TypeFlagsUnion != 0 {
+				set, includes = ta.addTypesToUnion(set, includes, ta.UnionMembers(t))
+			} else {
+				set, includes = ta.addTypeToUnion(set, includes, t)
+			}
+			last = t
+		}
+	}
+	return set, includes
+}
+
+func (ta *TypeArena) addTypeToUnion(set []TypeIndex, includes checker.TypeFlags, t TypeIndex) ([]TypeIndex, checker.TypeFlags) {
+	flags := ta.Types[t].Flags
+	if flags&checker.TypeFlagsNever != 0 {
+		return set, includes
+	}
+	includes |= flags & checker.TypeFlagsIncludesMask
+	if t == ta.ErrorType {
+		includes |= checker.TypeFlagsIncludesError
+	}
+	// Sorted insert by TypeIndex (creation order) — the arena analogue of
+	// the checker's CompareTypes(id) ordering; lockstep compares as sets.
+	lo, hi := 0, len(set)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if set[mid] < t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(set) && set[lo] == t {
+		return set, includes
+	}
+	set = append(set, 0)
+	copy(set[lo+1:], set[lo:])
+	set[lo] = t
+	return set, includes
+}
+
+func (ta *TypeArena) removeRedundantLiteralTypes(set []TypeIndex, includes checker.TypeFlags) []TypeIndex {
+	i := len(set)
+	for i > 0 {
+		i--
+		t := set[i]
+		flags := ta.Types[t].Flags
+		// The undefined-under-void reduction is subtype-reduction only
+		// (reduceVoidUndefined); UnionReductionLiteral never applies it.
+		remove := flags&checker.TypeFlagsStringLiteral != 0 && includes&checker.TypeFlagsString != 0 ||
+			flags&checker.TypeFlagsNumberLiteral != 0 && includes&checker.TypeFlagsNumber != 0 ||
+			flags&checker.TypeFlagsBigIntLiteral != 0 && includes&checker.TypeFlagsBigInt != 0 ||
+			ta.isFresh(t) && containsTypeIndex(set, ta.pLiteral[ta.Types[t].Payload].Regular)
+		if remove {
+			copy(set[i:], set[i+1:])
+			set = set[:len(set)-1]
+		}
+	}
+	return set
+}
+
+func containsTypeIndex(set []TypeIndex, t TypeIndex) bool {
+	for _, s := range set {
+		if s == t {
+			return true
+		}
+	}
+	return false
+}
+
+func slicesEqual(a, b []TypeIndex) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

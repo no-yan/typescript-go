@@ -1,0 +1,268 @@
+package astsoa
+
+import (
+	"fmt"
+
+	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/jsnum"
+)
+
+// TypeResolver computes types from type nodes and variable symbols over the
+// arena representation — the first vertical slice of the checker port. Out
+// of scope constructs resolve to interned Unsupported markers, which the
+// lockstep tests count as skips.
+type TypeResolver struct {
+	ps      *ProgramSymbols
+	ta      *TypeArena
+	options *core.CompilerOptions
+
+	resolvers []*NameResolver // by ArenaId
+	typeNodes map[NodeRef]TypeIndex
+	aliases   map[SymbolRef]TypeIndex
+	resolving map[SymbolRef]bool
+	vars      map[SymbolRef]TypeIndex
+}
+
+func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeResolver {
+	return &TypeResolver{
+		ps:        ps,
+		ta:        NewTypeArena(ps),
+		options:   options,
+		resolvers: make([]*NameResolver, len(ps.Files)),
+		typeNodes: make(map[NodeRef]TypeIndex),
+		aliases:   make(map[SymbolRef]TypeIndex),
+		resolving: make(map[SymbolRef]bool),
+		vars:      make(map[SymbolRef]TypeIndex),
+	}
+}
+
+func (tr *TypeResolver) Arena() *TypeArena { return tr.ta }
+
+func (tr *TypeResolver) fileArena(aid ArenaId) *Arena { return tr.ps.Files[aid].Arena }
+
+func (tr *TypeResolver) resolver(aid ArenaId) *NameResolver {
+	if tr.resolvers[aid] == nil {
+		tr.resolvers[aid] = NewProgramNameResolver(tr.ps, aid, tr.options)
+	}
+	return tr.resolvers[aid]
+}
+
+// ── type nodes (checker.getTypeFromTypeNodeWorker subset) ──────────────────
+
+// TypeFromTypeNode resolves a type node to a type, caching per node like
+// the checker's typeNodeLinks.resolvedType.
+func (tr *TypeResolver) TypeFromTypeNode(nr NodeRef) TypeIndex {
+	if t, ok := tr.typeNodes[nr]; ok {
+		return t
+	}
+	t := tr.typeFromTypeNodeWorker(nr)
+	tr.typeNodes[nr] = t
+	return t
+}
+
+func (tr *TypeResolver) typeFromTypeNodeWorker(nr NodeRef) TypeIndex {
+	a := tr.fileArena(nr.Arena)
+	ta := tr.ta
+	switch a.Kind(nr.Node) {
+	case ast.KindAnyKeyword:
+		return ta.AnyType
+	case ast.KindUnknownKeyword:
+		return ta.UnknownType
+	case ast.KindStringKeyword:
+		return ta.StringType
+	case ast.KindNumberKeyword:
+		return ta.NumberType
+	case ast.KindBigIntKeyword:
+		return ta.BigintType
+	case ast.KindBooleanKeyword:
+		return ta.BooleanType
+	case ast.KindSymbolKeyword:
+		return ta.ESSymbolType
+	case ast.KindVoidKeyword:
+		return ta.VoidType
+	case ast.KindUndefinedKeyword:
+		return ta.UndefinedType
+	case ast.KindNullKeyword:
+		return ta.NullType
+	case ast.KindNeverKeyword:
+		return ta.NeverType
+	case ast.KindObjectKeyword:
+		return ta.NonPrimitiveType
+	case ast.KindLiteralType:
+		lit := a.AsLiteralTypeNode(nr.Node).Literal
+		if a.Kind(lit) == ast.KindNullKeyword {
+			return ta.NullType
+		}
+		expr := tr.typeOfExpression(NodeRef{Arena: nr.Arena, Node: lit})
+		if _, bad := ta.IsUnsupported(expr); bad {
+			return expr
+		}
+		return ta.GetRegularTypeOfLiteralType(expr)
+	case ast.KindUnionType:
+		members := a.ListNodes(a.AsUnionTypeNode(nr.Node).Types)
+		types := make([]TypeIndex, len(members))
+		for i, m := range members {
+			types[i] = tr.TypeFromTypeNode(NodeRef{Arena: nr.Arena, Node: m})
+			if _, bad := ta.IsUnsupported(types[i]); bad {
+				return types[i]
+			}
+		}
+		return ta.GetUnionType(types)
+	case ast.KindParenthesizedType:
+		return tr.TypeFromTypeNode(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedTypeNode(nr.Node).Type})
+	case ast.KindTypeReference:
+		return tr.typeFromTypeReference(nr)
+	}
+	return ta.Unsupported("typenode:" + a.Kind(nr.Node).String())
+}
+
+func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
+	a := tr.fileArena(nr.Arena)
+	ref := a.AsTypeReferenceNode(nr.Node)
+	if ref.TypeArguments != 0 {
+		return tr.ta.Unsupported("type-args")
+	}
+	if a.Kind(ref.TypeName) != ast.KindIdentifier {
+		return tr.ta.Unsupported("qualified-name")
+	}
+	name := a.AsIdentifier(ref.TypeName).Text
+	sym := tr.resolver(nr.Arena).ResolveRef(ref.TypeName, name, ast.SymbolFlagsType)
+	if sym.Sym == 0 {
+		return tr.ta.Unsupported("unresolved-ref")
+	}
+	sym = tr.ps.getMerged(sym)
+	flags := tr.ps.FlagsOf(sym)
+	switch {
+	case flags&ast.SymbolFlagsAlias != 0:
+		return tr.ta.Unsupported("import-alias")
+	case flags&ast.SymbolFlagsTypeAlias != 0:
+		return tr.declaredTypeOfAlias(sym)
+	}
+	return tr.ta.Unsupported("ref-flags:" + fmt.Sprint(uint32(flags)))
+}
+
+// declaredTypeOfAlias mirrors checker.getDeclaredTypeOfTypeAlias for
+// non-generic aliases (typeAliasLinks caching plus a circularity guard).
+func (tr *TypeResolver) declaredTypeOfAlias(sym SymbolRef) TypeIndex {
+	if t, ok := tr.aliases[sym]; ok {
+		return t
+	}
+	if tr.resolving[sym] {
+		return tr.ta.Unsupported("alias-cycle")
+	}
+	tr.resolving[sym] = true
+	defer delete(tr.resolving, sym)
+
+	t := tr.ta.Unsupported("alias-no-decl")
+	for _, d := range tr.ps.DeclsOf(sym) {
+		a := tr.fileArena(d.Arena)
+		if k := a.Kind(d.Node); k == ast.KindTypeAliasDeclaration || k == ast.KindJSTypeAliasDeclaration {
+			alias := a.AsTypeAliasDeclaration(d.Node)
+			if alias.TypeParameters != 0 {
+				t = tr.ta.Unsupported("generic-alias")
+			} else {
+				t = tr.TypeFromTypeNode(NodeRef{Arena: d.Arena, Node: alias.Type})
+			}
+			break
+		}
+	}
+	tr.aliases[sym] = t
+	return t
+}
+
+// ── expressions (checkExpression literal subset) ───────────────────────────
+
+func (tr *TypeResolver) typeOfExpression(nr NodeRef) TypeIndex {
+	a := tr.fileArena(nr.Arena)
+	ta := tr.ta
+	switch a.Kind(nr.Node) {
+	case ast.KindNumericLiteral:
+		text := a.String(a.AsNumericLiteral(nr.Node).Text)
+		return ta.GetFreshTypeOfLiteralType(ta.GetNumberLiteralType(jsnum.FromString(text)))
+	case ast.KindStringLiteral:
+		return ta.GetFreshTypeOfLiteralType(ta.GetStringLiteralType(a.String(a.AsStringLiteral(nr.Node).Text)))
+	case ast.KindNoSubstitutionTemplateLiteral:
+		return ta.GetFreshTypeOfLiteralType(ta.GetStringLiteralType(a.String(a.AsNoSubstitutionTemplateLiteral(nr.Node).Text)))
+	case ast.KindBigIntLiteral:
+		text := a.String(a.AsBigIntLiteral(nr.Node).Text)
+		v := jsnum.NewPseudoBigInt(jsnum.ParsePseudoBigInt(text), false)
+		return ta.GetFreshTypeOfLiteralType(ta.GetBigIntLiteralType(v))
+	case ast.KindTrueKeyword:
+		return ta.TrueType
+	case ast.KindFalseKeyword:
+		return ta.FalseType
+	case ast.KindPrefixUnaryExpression:
+		p := a.AsPrefixUnaryExpression(nr.Node)
+		if p.Operator == ast.KindMinusToken {
+			switch a.Kind(p.Operand) {
+			case ast.KindNumericLiteral:
+				text := a.String(a.AsNumericLiteral(p.Operand).Text)
+				return ta.GetFreshTypeOfLiteralType(ta.GetNumberLiteralType(-jsnum.FromString(text)))
+			case ast.KindBigIntLiteral:
+				text := a.String(a.AsBigIntLiteral(p.Operand).Text)
+				v := jsnum.NewPseudoBigInt(jsnum.ParsePseudoBigInt(text), true)
+				return ta.GetFreshTypeOfLiteralType(ta.GetBigIntLiteralType(v))
+			}
+		}
+		return ta.Unsupported("expr:prefix-" + p.Operator.String())
+	case ast.KindParenthesizedExpression:
+		return tr.typeOfExpression(NodeRef{Arena: nr.Arena, Node: a.AsParenthesizedExpression(nr.Node).Expression})
+	}
+	return ta.Unsupported("expr:" + a.Kind(nr.Node).String())
+}
+
+// ── variables (getTypeForVariableLikeDeclaration subset) ───────────────────
+
+// TypeOfVariable computes the type of a variable declaration's symbol:
+// annotation type if present, otherwise the widened initializer type
+// (checker.widenTypeInferredFromInitializer semantics — const keeps the
+// fresh literal, let/var widen).
+func (tr *TypeResolver) TypeOfVariable(sym SymbolRef) TypeIndex {
+	if t, ok := tr.vars[sym]; ok {
+		return t
+	}
+	t := tr.typeOfVariableWorker(sym)
+	tr.vars[sym] = t
+	return t
+}
+
+func (tr *TypeResolver) typeOfVariableWorker(sym SymbolRef) TypeIndex {
+	decl := tr.ps.ValueDeclOf(sym)
+	if decl.Arena == 0 {
+		return tr.ta.Unsupported("no-value-decl")
+	}
+	a := tr.fileArena(decl.Arena)
+	if a.Kind(decl.Node) != ast.KindVariableDeclaration {
+		return tr.ta.Unsupported("decl:" + a.Kind(decl.Node).String())
+	}
+	v := a.AsVariableDeclaration(decl.Node)
+	if v.Type != 0 {
+		return tr.TypeFromTypeNode(NodeRef{Arena: decl.Arena, Node: v.Type})
+	}
+	if v.Initializer == 0 {
+		return tr.ta.Unsupported("no-init")
+	}
+	init := tr.typeOfExpression(NodeRef{Arena: decl.Arena, Node: v.Initializer})
+	if _, bad := tr.ta.IsUnsupported(init); bad {
+		return init
+	}
+	if init == tr.ta.NullType || init == tr.ta.UndefinedType {
+		return tr.ta.Unsupported("nullish-init")
+	}
+	if tr.isConstDeclaration(decl) {
+		return init
+	}
+	return tr.ta.GetWidenedLiteralType(init)
+}
+
+// isConstDeclaration mirrors getCombinedNodeFlags&NodeFlagsConstant for a
+// variable declaration (the const bit lives on the VariableDeclarationList).
+func (tr *TypeResolver) isConstDeclaration(decl NodeRef) bool {
+	a := tr.fileArena(decl.Arena)
+	list := a.Parent(decl.Node)
+	if list == 0 || a.Kind(list) != ast.KindVariableDeclarationList {
+		return false
+	}
+	return a.Flags(list)&ast.NodeFlagsConstant != 0
+}
