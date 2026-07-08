@@ -282,6 +282,11 @@ func (ta *TypeArena) Flags(t TypeIndex) checker.TypeFlags { return ta.Types[t].F
 // Literal returns a literal type's payload.
 func (ta *TypeArena) Literal(t TypeIndex) *LiteralTypeSoa { return &ta.pLiteral[ta.Types[t].Payload] }
 
+// numberLiteralValue returns a number literal type's value.
+func (ta *TypeArena) numberLiteralValue(t TypeIndex) jsnum.Number {
+	return jsnum.Number(math.Float64frombits(ta.Literal(t).NumBits))
+}
+
 // UnionMembers returns a union type's members.
 func (ta *TypeArena) UnionMembers(t TypeIndex) []TypeIndex {
 	u := ta.pUnion[ta.Types[t].Payload]
@@ -385,6 +390,11 @@ func (ta *TypeArena) GetNumberLiteralType(value jsnum.Number) TypeIndex {
 			ta.nanLit = ta.newLiteral(checker.TypeFlagsNumberLiteral, LiteralTypeSoa{Kind: litNumber, NumBits: math.Float64bits(float64(value))}, 0)
 		}
 		return ta.nanLit
+	}
+	if value == 0 {
+		// The checker interns zeroType at initialization and its map keys
+		// compare -0 == 0, so a -0 literal always resolves to the +0 type.
+		value = 0
 	}
 	bits := math.Float64bits(float64(value))
 	if t, ok := ta.numberLits[bits]; ok {
