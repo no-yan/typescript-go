@@ -142,9 +142,42 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	return ta.Unsupported("expr:" + a.Kind(nr.Node).String())
 }
 
-// checkIdentifier is filled in by the identifier slice.
+// checkIdentifier ports checker.checkIdentifier's declared-type path:
+// getResolvedSymbol → export-symbol jump → getTypeOfSymbol. Flow narrowing
+// (getNarrowedTypeOfSymbol / getFlowTypeOfReference) is the next slice; the
+// symbol-level lockstep compares against the oracle's declared type.
 func (ec *ExprChecker) checkIdentifier(nr NodeRef) TypeIndex {
-	return ec.arena().Unsupported("expr:identifier")
+	a := ec.tr.fileArena(nr.Arena)
+	ta := ec.arena()
+	name := a.AsIdentifier(nr.Node).Text
+	sym := ec.tr.resolver(nr.Arena).ResolveRef(nr.Node, name, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue)
+	if sym.Sym == 0 {
+		// checker: unknownSymbol → errorType.
+		return ta.Unsupported("expr:unresolved-name")
+	}
+	if sym == ArgumentsRef {
+		return ta.Unsupported("expr:arguments")
+	}
+	localOrExport := ec.getExportSymbolOfValueSymbolIfExported(sym)
+	if localOrExport == ec.ps.Undefined {
+		// checker preassigns undefinedSymbol's type at initialization.
+		return ta.UndefinedType
+	}
+	if ec.ps.FlagsOf(localOrExport)&ast.SymbolFlagsAlias != 0 {
+		return ta.Unsupported("expr:alias-ref")
+	}
+	return ec.tr.TypeOfSymbol(localOrExport)
+}
+
+// getExportSymbolOfValueSymbolIfExported mirrors the checker: jump to the
+// export-side twin of an exported value symbol, then merge.
+func (ec *ExprChecker) getExportSymbolOfValueSymbolIfExported(sym SymbolRef) SymbolRef {
+	if sym.Arena != 0 && sym != ArgumentsRef && ec.ps.FlagsOf(sym)&ast.SymbolFlagsExportValue != 0 {
+		if es := ec.ps.Files[sym.Arena].Syms.Symbols[sym.Sym].ExportSymbol; es != 0 {
+			sym = SymbolRef{Arena: sym.Arena, Sym: es}
+		}
+	}
+	return ec.ps.getMerged(sym)
 }
 
 // checkPrefixUnaryExpression mirrors the literal-folding prefix of

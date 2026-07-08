@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/jsnum"
 )
@@ -29,6 +30,9 @@ type TypeResolver struct {
 	sigOfDecl   map[NodeRef]SigIndex
 	emptyObject TypeIndex
 
+	// Expression-checking state (checkExpression slice).
+	funcModuleTypes map[SymbolRef]TypeIndex
+
 	// Generics state (third slice).
 	declaredTP     map[SymbolRef]TypeIndex
 	outerTPs       map[NodeRef][]TypeIndex
@@ -53,6 +57,7 @@ func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeRes
 		declared:         make(map[SymbolRef]TypeIndex),
 		memberTypes:      make(map[SymbolRef]TypeIndex),
 		sigOfDecl:        make(map[NodeRef]SigIndex),
+		funcModuleTypes:  make(map[SymbolRef]TypeIndex),
 		declaredTP:       make(map[SymbolRef]TypeIndex),
 		outerTPs:         make(map[NodeRef][]TypeIndex),
 		instSyms:         make(map[SymbolRef]symInst),
@@ -346,6 +351,65 @@ func (tr *TypeResolver) typeOfVariableWorker(sym SymbolRef) TypeIndex {
 		return init
 	}
 	return tr.ta.GetWidenedLiteralType(init)
+}
+
+// ── symbols (checker.getTypeOfSymbol dispatch) ─────────────────────────────
+
+// TypeOfSymbol mirrors checker.getTypeOfSymbol for the ported scope:
+// variables/parameters/properties by declaration kind, and the
+// function/method/namespace arm of getTypeOfFuncClassEnumModule. Classes,
+// enums, accessors, and aliases are declared out of scope.
+func (tr *TypeResolver) TypeOfSymbol(sym SymbolRef) TypeIndex {
+	if info, ok := tr.instSyms[sym]; ok {
+		return tr.InstantiateType(tr.typeOfTargetSymbol(info.target), info.mapper)
+	}
+	flags := tr.ps.FlagsOf(sym)
+	switch {
+	case flags&ast.SymbolFlagsAccessor != 0:
+		return tr.ta.Unsupported("symbol:accessor")
+	case flags&(ast.SymbolFlagsVariable|ast.SymbolFlagsProperty) != 0:
+		decl := tr.ps.ValueDeclOf(sym)
+		if decl.Node == 0 {
+			return tr.ta.Unsupported("symbol:no-value-decl")
+		}
+		switch tr.ps.kindOf(decl) {
+		case ast.KindVariableDeclaration:
+			return tr.TypeOfVariable(sym)
+		case ast.KindParameter:
+			return tr.TypeOfParameter(sym)
+		case ast.KindPropertySignature:
+			return tr.TypeOfMember(sym)
+		}
+		return tr.ta.Unsupported("symbol:decl-" + tr.ps.kindOf(decl).String())
+	case flags&ast.SymbolFlagsClass != 0:
+		// getTypeOfFuncClassEnumModule's class arm needs the base
+		// constructor machinery.
+		return tr.ta.Unsupported("symbol:class")
+	case flags&ast.SymbolFlagsEnum != 0:
+		return tr.ta.Unsupported("symbol:enum")
+	case flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsValueModule) != 0:
+		return tr.typeOfFuncModule(sym)
+	case flags&ast.SymbolFlagsEnumMember != 0:
+		return tr.ta.Unsupported("symbol:enum-member")
+	case flags&ast.SymbolFlagsAlias != 0:
+		return tr.ta.Unsupported("symbol:alias")
+	}
+	return tr.ta.Unsupported("symbol:flags")
+}
+
+// typeOfFuncModule mirrors getTypeOfFuncClassEnumModuleWorker's non-class
+// arm: an anonymous object type owned by the symbol (members materialize
+// lazily from exports/declarations via declaredMembersOf).
+func (tr *TypeResolver) typeOfFuncModule(sym SymbolRef) TypeIndex {
+	if t, ok := tr.funcModuleTypes[sym]; ok {
+		return t
+	}
+	t := tr.ta.NewObjectType(checker.ObjectFlagsAnonymous, sym)
+	if tr.strictNullChecks && tr.ps.FlagsOf(sym)&ast.SymbolFlagsOptional != 0 {
+		t = tr.addOptionality(t, true, true)
+	}
+	tr.funcModuleTypes[sym] = t
+	return t
 }
 
 // isConstDeclaration mirrors getCombinedNodeFlags&NodeFlagsConstant for a

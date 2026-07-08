@@ -2,6 +2,10 @@ package astsoa
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/microsoft/typescript-go/internal/ast"
@@ -83,6 +87,87 @@ let n2 = ("x" as string | undefined)!;
 	},
 }
 
+// identCases exercise the checkIdentifier declared-type slice.
+var identCases = []programCase{
+	{
+		name:   "expr-identifiers",
+		config: `"noLib": true, "target": "es2020"`,
+		files: map[string]string{
+			"ids.ts": `const a = 1;
+let b = "s";
+var v = true;
+let u: 1 | "a";
+const useA = a;
+const useB = b;
+const useV = v;
+const useU = u;
+function fn(x: number, y?: string): string { return "r"; }
+function overloaded(x: number): void;
+function overloaded(x: string): void;
+function overloaded(x: any): void {}
+function noAnnotation(x: number) { return x; }
+const useFn = fn;
+const useOv = overloaded;
+const useNoAnn = noAnnotation;
+namespace NS { export const x = 1; export function f(): number { return 1; } }
+const useNS = NS;
+function withParams(p: string, q: 1 | 2) {
+	const insideP = p;
+	const insideQ = q;
+	return p;
+}
+interface I { m: number }
+let iv: I;
+const useIv = iv;
+let undef1 = undefined;
+enum E { A }
+const useE = E;
+class K {}
+const useK = K;
+`,
+			"mod.ts": `export const m = 1;
+export function mf(): boolean { return true; }
+const useM = m;
+const useMf = mf;
+`,
+		},
+	},
+	{
+		name:   "expr-identifiers-strict",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"sids.ts": `function s(p?: number, r: string | undefined = undefined) {
+	const ip = p;
+	const ir = r;
+	return ip;
+}
+let su: string | undefined;
+const useSu = su!;
+namespace SNS { export function g(a?: 1): void {} }
+const useSNS = SNS;
+`,
+		},
+	},
+	{
+		name:   "expr-narrowing-probe",
+		config: `"noLib": true, "target": "es2020", "strict": true`,
+		files: map[string]string{
+			"nb.ts": `let x: 1 | "a" = 1;
+if (typeof x === "string") {
+	const inNarrow = x;
+}
+const afterAssign = x;
+function f(p: number | undefined) {
+	if (p !== undefined) {
+		const np = p;
+	}
+	const maybe = p;
+}
+`,
+		},
+	},
+}
+
 // checkedExprKind reports the expression kinds the ported worker computes
 // (rather than returning an Unsupported marker for the whole kind). Used by
 // the lockstep to decide comparison scope; individual nodes may still return
@@ -139,6 +224,138 @@ func TestExprCheckerLockstep(t *testing.T) {
 				t.Errorf("... and %d more mismatches", cc.mismatches-20)
 			}
 			t.Logf("%s: %d compared, node skips: %v, kind skips: %v", pc.name, cc.compared, cc.skips, kindSkips)
+		})
+	}
+}
+
+// stripFresh removes freshness markers from a structural descriptor, for the
+// narrowing-impact measurement (GetTypeAtLocation regularizes the top-level
+// literal, so a raw comparison against the declared type would overcount).
+func stripFresh(desc string) string {
+	desc = strings.ReplaceAll(desc, ":fresh", "")
+	return strings.ReplaceAll(desc, ":reg", "")
+}
+
+// TestExprIdentifierLockstep compares the declared-type identifier path
+// symbol-by-symbol: for every identifier in expression position, the arena's
+// checkIdentifier result must structurally match the oracle's
+// GetTypeOfSymbol for the same resolution. It also measures how many sites
+// the oracle narrows (GetTypeAtLocation differing from the declared type) —
+// the flow-narrowing slice's workload estimate.
+func TestExprIdentifierLockstep(t *testing.T) {
+	for _, pc := range append(slices.Clone(exprCases), identCases...) {
+		t.Run(pc.name, func(t *testing.T) {
+			p, c, done := buildOracle(t, pc)
+			defer done()
+			ps, idxMaps := buildArenaProgram(t, p)
+			tr := NewTypeResolver(ps, p.Options())
+			ec := NewExprChecker(tr)
+
+			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
+			sites, bothNil, narrowedPtr, narrowedDesc := 0, 0, 0, 0
+
+			for fi, f := range p.GetSourceFiles() {
+				aid := ArenaId(fi + 1)
+				idx := idxMaps[aid]
+				for n, i := range idx {
+					if n.Kind != ast.KindIdentifier || !ast.IsExpressionNode(n) {
+						continue
+					}
+					what := fmt.Sprintf("%s: %q at %v", f.FileName(), n.Text(), n.Loc)
+					want := c.ResolveName(n.Text(), n, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue, false /*excludeGlobals*/)
+					got := ec.CheckExpression(NodeRef{Arena: aid, Node: i})
+					if want == nil {
+						if _, bad := tr.Arena().IsUnsupported(got); !bad {
+							cc.fail(what, "oracle unresolved, arena resolved a type")
+						} else {
+							bothNil++
+						}
+						continue
+					}
+					sites++
+					// Mirror checkIdentifier's getExportSymbolOfValueSymbolIfExported.
+					if want.Flags&ast.SymbolFlagsExportValue != 0 && want.ExportSymbol != nil {
+						want = want.ExportSymbol
+					}
+					declared := c.GetTypeOfSymbol(want)
+					cc.compare(what, declared, got)
+
+					atLoc := c.GetTypeAtLocation(n)
+					if atLoc != declared {
+						narrowedPtr++
+					}
+					if stripFresh(descOracleType(atLoc)) != stripFresh(descOracleType(declared)) {
+						narrowedDesc++
+					}
+				}
+			}
+			if cc.mismatches > 20 {
+				t.Errorf("... and %d more mismatches", cc.mismatches-20)
+			}
+			t.Logf("%s: %d identifier sites (%d both-nil), %d compared, skips: %v; narrowing: ptr-diff %d, structural-diff %d",
+				pc.name, sites, bothNil, cc.compared, cc.skips, narrowedPtr, narrowedDesc)
+		})
+	}
+}
+
+// TestNarrowingImpactMeasure sizes the flow-narrowing slice on real compiler
+// sources: for every identifier in expression position, how often does the
+// oracle's GetTypeAtLocation differ from the resolved symbol's declared
+// type? Measurement only (no lockstep assertion) — imports resolve to
+// aliases and are excluded, since alias resolution is unported.
+func TestNarrowingImpactMeasure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short mode")
+	}
+	for _, file := range []string{"scanner.ts", "binder.ts"} {
+		t.Run(file, func(t *testing.T) {
+			text, err := os.ReadFile(filepath.Join("..", "..", "_submodules", "TypeScript", "src", "compiler", file))
+			if err != nil {
+				t.Skipf("submodule source unavailable: %v", err)
+			}
+			pc := programCase{
+				name:   file,
+				config: `"noLib": true, "target": "es2020"`,
+				files:  map[string]string{file: string(text)},
+			}
+			p, c, done := buildOracle(t, pc)
+			defer done()
+
+			sites, aliases, unresolved, narrowedPtr, narrowedDesc := 0, 0, 0, 0, 0
+			for _, f := range p.GetSourceFiles() {
+				var walk func(n *ast.Node) bool
+				walk = func(n *ast.Node) bool {
+					if n.Kind == ast.KindIdentifier && ast.IsExpressionNode(n) {
+						sym := c.ResolveName(n.Text(), n, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue, false)
+						switch {
+						case sym == nil:
+							unresolved++
+						case sym.Flags&ast.SymbolFlagsAlias != 0:
+							aliases++
+						default:
+							if sym.Flags&ast.SymbolFlagsExportValue != 0 && sym.ExportSymbol != nil {
+								sym = sym.ExportSymbol
+							}
+							sites++
+							declared := c.GetTypeOfSymbol(sym)
+							atLoc := c.GetTypeAtLocation(n)
+							if atLoc != declared {
+								narrowedPtr++
+							}
+							if stripFresh(descOracleType(atLoc)) != stripFresh(descOracleType(declared)) {
+								narrowedDesc++
+							}
+						}
+					}
+					n.ForEachChild(walk)
+					return false
+				}
+				f.AsNode().ForEachChild(walk)
+			}
+			t.Logf("%s: %d value-identifier sites (+%d alias, %d unresolved); narrowed: ptr %d (%.1f%%), structural %d (%.1f%%)",
+				file, sites, aliases, unresolved,
+				narrowedPtr, 100*float64(narrowedPtr)/float64(max(sites, 1)),
+				narrowedDesc, 100*float64(narrowedDesc)/float64(max(sites, 1)))
 		})
 	}
 }

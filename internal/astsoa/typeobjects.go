@@ -149,16 +149,21 @@ func (tr *TypeResolver) declaredMembersOf(t TypeIndex) (props []SymbolRef, callS
 		return nil, nil, nil, nil
 	}
 	flags := tr.ps.FlagsOf(sym)
-	if flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
-		// resolveAnonymousTypeMembers "combinations of function..." branch:
-		// members come from exports (empty for interface methods), call
-		// signatures from the symbol's own declarations.
+	if tr.ta.Types[t].ObjectFlags&checker.ObjectFlagsInterface == 0 &&
+		flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsValueModule|ast.SymbolFlagsEnum) != 0 {
+		// resolveAnonymousTypeMembers "combinations of function, class, enum
+		// and module" branch: members come from exports (empty for interface
+		// methods), call signatures from the symbol's own declarations. The
+		// interface-flag guard keeps merged namespace+interface symbols from
+		// leaking exports into the interface's declared members.
 		tr.handleEntries(tr.ps.exportsOf(sym), func(g GStrIndex, ref SymbolRef) {
 			if tr.isNamedMember(g, ref) {
 				props = append(props, ref)
 			}
 		})
-		callSigs = tr.signaturesOfSymbol(sym)
+		if flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
+			callSigs = tr.signaturesOfSymbol(sym)
+		}
 		return props, callSigs, nil, nil
 	}
 	members := tr.ps.membersOf(sym)
@@ -392,11 +397,13 @@ func (tr *TypeResolver) typeOfMemberWorker(sym SymbolRef) TypeIndex {
 		return tr.InstantiateType(tr.typeOfTargetSymbol(info.target), info.mapper)
 	}
 	flags := tr.ps.FlagsOf(sym)
-	if flags&ast.SymbolFlagsMethod != 0 {
+	if flags&(ast.SymbolFlagsVariable|ast.SymbolFlagsProperty) == 0 &&
+		flags&(ast.SymbolFlagsClass|ast.SymbolFlagsEnum) == 0 &&
+		flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsValueModule) != 0 {
 		// getTypeOfFuncClassEnumModule: an anonymous type owned by the
-		// method symbol whose call signatures are the declarations.
-		t := tr.ta.NewObjectType(checker.ObjectFlagsAnonymous, sym)
-		return tr.addOptionality(t, true, flags&ast.SymbolFlagsOptional != 0)
+		// function/method/namespace symbol (call signatures and exported
+		// members materialize lazily in declaredMembersOf).
+		return tr.typeOfFuncModule(sym)
 	}
 	decl := tr.ps.ValueDeclOf(sym)
 	if decl.Node == 0 {
@@ -490,6 +497,10 @@ func (tr *TypeResolver) declParams(d NodeRef) ListIndex {
 		return a.AsConstructorTypeNode(d.Node).Parameters
 	case ast.KindIndexSignature:
 		return a.AsIndexSignatureDeclaration(d.Node).Parameters
+	case ast.KindFunctionDeclaration:
+		return a.AsFunctionDeclaration(d.Node).Parameters
+	case ast.KindMethodDeclaration:
+		return a.AsMethodDeclaration(d.Node).Parameters
 	}
 	return 0
 }
@@ -528,6 +539,10 @@ func (tr *TypeResolver) declReturnTypeNode(d NodeRef) NodeIndex {
 		return a.AsConstructorTypeNode(d.Node).Type
 	case ast.KindIndexSignature:
 		return a.AsIndexSignatureDeclaration(d.Node).Type
+	case ast.KindFunctionDeclaration:
+		return a.AsFunctionDeclaration(d.Node).Type
+	case ast.KindMethodDeclaration:
+		return a.AsMethodDeclaration(d.Node).Type
 	}
 	return 0
 }
