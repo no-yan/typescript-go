@@ -43,6 +43,9 @@ type TypeResolver struct {
 	instSyms       map[SymbolRef]symInst
 	instSymCache   map[symInstKey]SymbolRef
 	resolvingBases map[TypeIndex]bool
+	lateBound      map[NodeRef]SymbolRef // late-bound member per declaration
+	lateByName     map[lateKey]SymbolRef // same-name late members merge
+	tpDefaults     map[TypeIndex]TypeIndex // type parameter defaults (resolvedDefault)
 	instDepth      int
 
 	strictNullChecks bool
@@ -69,6 +72,9 @@ func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeRes
 		instSyms:         make(map[SymbolRef]symInst),
 		instSymCache:     make(map[symInstKey]SymbolRef),
 		resolvingBases:   make(map[TypeIndex]bool),
+		lateBound:        make(map[NodeRef]SymbolRef),
+		lateByName:       make(map[lateKey]SymbolRef),
+		tpDefaults:       make(map[TypeIndex]TypeIndex),
 		strictNullChecks: options.GetStrictOptionValue(options.StrictNullChecks),
 	}
 	ps.LocalResolver = tr.resolver // export-specifier targets (alias.go)
@@ -127,6 +133,12 @@ func (tr *TypeResolver) typeFromTypeNodeWorker(nr NodeRef) TypeIndex {
 		return ta.NeverType
 	case ast.KindObjectKeyword:
 		return ta.NonPrimitiveType
+	case ast.KindTypeOperator:
+		op := a.AsTypeOperatorNode(nr.Node)
+		if op.Operator == ast.KindUniqueKeyword && a.Kind(op.Type) == ast.KindSymbolKeyword {
+			return tr.esSymbolLikeTypeForNode(NodeRef{Arena: nr.Arena, Node: a.Parent(nr.Node)})
+		}
+		return ta.Unsupported("typenode:" + a.Kind(nr.Node).String())
 	case ast.KindLiteralType:
 		lit := a.AsLiteralTypeNode(nr.Node).Literal
 		if a.Kind(lit) == ast.KindNullKeyword {
@@ -256,6 +268,45 @@ func (tr *TypeResolver) referencedType(sym SymbolRef, nr NodeRef, argNodes []Nod
 	return tr.ta.Unsupported("ref-flags:" + fmt.Sprint(uint32(flags)))
 }
 
+// propModifierFlags returns a property declaration's modifier flags.
+func propModifierFlags(a *Arena, node NodeIndex) ast.ModifierFlags {
+	switch a.Kind(node) {
+	case ast.KindPropertySignature:
+		return a.ListModifierFlags(a.AsPropertySignatureDeclaration(node).Modifiers)
+	case ast.KindPropertyDeclaration:
+		return a.ListModifierFlags(a.AsPropertyDeclaration(node).Modifiers)
+	}
+	return 0
+}
+
+// esSymbolLikeTypeForNode mirrors checker.getESSymbolLikeTypeForNode: a
+// per-declaring-symbol `unique symbol` type on valid declarations (const
+// variable, readonly property), the plain symbol type otherwise.
+func (tr *TypeResolver) esSymbolLikeTypeForNode(decl NodeRef) TypeIndex {
+	a := tr.fileArena(decl.Arena)
+	for a.Kind(decl.Node) == ast.KindParenthesizedType {
+		decl = NodeRef{Arena: decl.Arena, Node: a.Parent(decl.Node)}
+	}
+	valid := false
+	switch a.Kind(decl.Node) {
+	case ast.KindVariableDeclaration:
+		valid = tr.isConstDeclaration(decl) && a.Kind(a.AsVariableDeclaration(decl.Node).Name) == ast.KindIdentifier
+	case ast.KindPropertyDeclaration:
+		flags := propModifierFlags(a, decl.Node)
+		valid = flags&ast.ModifierFlagsReadonly != 0 && flags&ast.ModifierFlagsStatic != 0
+	case ast.KindPropertySignature:
+		valid = propModifierFlags(a, decl.Node)&ast.ModifierFlagsReadonly != 0
+	}
+	if !valid {
+		return tr.ta.ESSymbolType
+	}
+	sym := tr.ps.Files[decl.Arena].Syms.NodeSymbols[decl.Node]
+	if sym == 0 {
+		return tr.ta.ESSymbolType
+	}
+	return tr.ta.GetUniqueESSymbolType(tr.ps.getMerged(SymbolRef{Arena: decl.Arena, Sym: sym}))
+}
+
 // declaredTypeOfAlias mirrors checker.getDeclaredTypeOfTypeAlias for
 // non-generic aliases (typeAliasLinks caching plus a circularity guard).
 func (tr *TypeResolver) declaredTypeOfAlias(sym SymbolRef) TypeIndex {
@@ -273,9 +324,22 @@ func (tr *TypeResolver) declaredTypeOfAlias(sym SymbolRef) TypeIndex {
 		a := tr.fileArena(d.Arena)
 		if k := a.Kind(d.Node); k == ast.KindTypeAliasDeclaration || k == ast.KindJSTypeAliasDeclaration {
 			alias := a.AsTypeAliasDeclaration(d.Node)
-			if alias.TypeParameters != 0 {
+			switch {
+			case alias.TypeParameters != 0:
 				t = tr.ta.Unsupported("generic-alias")
-			} else {
+			case a.Kind(alias.Type) == ast.KindIntrinsicKeyword:
+				// getDeclaredTypeOfTypeAlias's intrinsic-marker arm: only
+				// BuiltinIteratorReturn is non-generic among the intrinsics.
+				if tr.ps.NameOf(sym) == "BuiltinIteratorReturn" {
+					if tr.options.GetStrictOptionValue(tr.options.StrictBuiltinIteratorReturn) {
+						t = tr.ta.UndefinedType
+					} else {
+						t = tr.ta.AnyType
+					}
+				} else {
+					t = tr.ta.Unsupported("intrinsic-alias")
+				}
+			default:
 				t = tr.TypeFromTypeNode(NodeRef{Arena: d.Arena, Node: alias.Type})
 			}
 			break

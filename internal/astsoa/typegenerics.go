@@ -147,7 +147,8 @@ func (tr *TypeResolver) DeclaredTypeOfTypeParameter(sym SymbolRef) TypeIndex {
 }
 
 // ConstraintOfTypeParameter resolves a type parameter's constraint from its
-// declaration (checker.getConstraintFromTypeParameter, simple cases).
+// declaration (checker.getConstraintFromTypeParameter, simple cases), or —
+// for fresh signature clones — from the instantiated target constraint.
 func (tr *TypeResolver) ConstraintOfTypeParameter(t TypeIndex) TypeIndex {
 	tp := tr.ta.TypeParam(t)
 	if tp.ConstraintResolved {
@@ -156,6 +157,16 @@ func (tr *TypeResolver) ConstraintOfTypeParameter(t TypeIndex) TypeIndex {
 	if tp.IsThisType {
 		// This-type constraints are set at interface creation.
 		return tp.Constraint
+	}
+	if tp.Target != 0 {
+		constraint := TypeIndex(0)
+		if tc := tr.ConstraintOfTypeParameter(tp.Target); tc != 0 {
+			constraint = tr.InstantiateType(tc, tp.Mapper)
+		}
+		tp = tr.ta.TypeParam(t) // re-fetch across appends
+		tp.Constraint = constraint
+		tp.ConstraintResolved = true
+		return constraint
 	}
 	var constraint TypeIndex
 	sym := tr.ta.Types[t].Symbol
@@ -384,13 +395,7 @@ func (tr *TypeResolver) interfaceReference(sym SymbolRef, nr NodeRef, argNodes [
 	}
 	if localCount > 0 {
 		local := tr.ta.listSpan(o.AllTPStart, uint32(localCount))
-		// simplified: no type parameter defaults (skip-marked at use sites).
-		for _, tp := range local {
-			if tr.tpHasDefault(tp) {
-				return tr.ta.Unsupported("tp-default")
-			}
-		}
-		if len(argNodes) != localCount {
+		if len(argNodes) > localCount || len(argNodes) < tr.minTypeArgumentCount(local) {
 			return tr.ta.Unsupported("type-arg-count")
 		}
 		args := make([]TypeIndex, len(argNodes))
@@ -400,12 +405,81 @@ func (tr *TypeResolver) interfaceReference(sym SymbolRef, nr NodeRef, argNodes [
 				return args[i]
 			}
 		}
+		args = tr.fillMissingTypeArguments(args, local)
+		for _, at := range args {
+			if _, bad := tr.ta.IsUnsupported(at); bad {
+				return at
+			}
+		}
 		return tr.CreateTypeReference(t, args, checker.ObjectFlagsNone)
 	}
 	if len(argNodes) != 0 {
 		return tr.ta.Unsupported("type-arg-count")
 	}
 	return t
+}
+
+// minTypeArgumentCount mirrors checker.getMinTypeArgumentCount: parameters
+// before the first defaulted one are required.
+func (tr *TypeResolver) minTypeArgumentCount(params []TypeIndex) int {
+	min := 0
+	for i, tp := range params {
+		if !tr.tpHasDefault(tp) {
+			min = i + 1
+		}
+	}
+	return min
+}
+
+// fillMissingTypeArguments ports checker.fillMissingTypeArguments (TS arm):
+// missing trailing arguments come from parameter defaults, instantiated with
+// the arguments filled so far (forward references see errorType, mirroring
+// the oracle's invalid-forward-reference mapping).
+func (tr *TypeResolver) fillMissingTypeArguments(args []TypeIndex, params []TypeIndex) []TypeIndex {
+	if len(params) == 0 || len(args) >= len(params) {
+		return args
+	}
+	result := make([]TypeIndex, len(params))
+	copy(result, args)
+	for i := len(args); i < len(params); i++ {
+		result[i] = tr.ta.ErrorType
+	}
+	for i := len(args); i < len(params); i++ {
+		def := tr.defaultOfTypeParameter(params[i])
+		switch {
+		case def == 0:
+			result[i] = tr.ta.UnknownType // getDefaultTypeArgumentType (TS files)
+		default:
+			if _, bad := tr.ta.IsUnsupported(def); bad {
+				result[i] = def
+			} else {
+				result[i] = tr.InstantiateType(def, tr.ta.NewArrayMapper(params, result))
+			}
+		}
+	}
+	return result
+}
+
+// defaultOfTypeParameter mirrors getResolvedTypeParameterDefault for declared
+// type parameters, with a circularity guard.
+func (tr *TypeResolver) defaultOfTypeParameter(tp TypeIndex) TypeIndex {
+	if t, ok := tr.tpDefaults[tp]; ok {
+		return t
+	}
+	tr.tpDefaults[tp] = tr.ta.Unsupported("tp-default-cycle")
+	def := TypeIndex(0)
+	sym := tr.ta.Types[tp].Symbol
+	for _, d := range tr.ps.DeclsOf(sym) {
+		a := tr.fileArena(d.Arena)
+		if a.Kind(d.Node) == ast.KindTypeParameter {
+			if dn := a.AsTypeParameterDeclaration(d.Node).DefaultType; dn != 0 {
+				def = tr.TypeFromTypeNode(NodeRef{Arena: d.Arena, Node: dn})
+				break
+			}
+		}
+	}
+	tr.tpDefaults[tp] = def
+	return def
 }
 
 func (tr *TypeResolver) tpHasDefault(tp TypeIndex) bool {
@@ -643,7 +717,10 @@ func (tr *TypeResolver) baseTypesOf(target TypeIndex) []TypeIndex {
 			for _, el := range tr.extendsElements(d) {
 				bt := tr.TypeFromTypeNode(el)
 				if _, bad := ta.IsUnsupported(bt); bad {
-					continue // skip-marked at the use site via property comparison
+					// Declared-incomplete member set: the lockstep skips
+					// property comparison for this type (BaseUnresolved).
+					ta.Object(target).BaseUnresolved = true
+					continue
 				}
 				if ta.Types[bt].Flags&(checker.TypeFlagsObject|checker.TypeFlagsNonPrimitive|checker.TypeFlagsAny) == 0 {
 					continue // isValidBaseType failed; checker errors and drops

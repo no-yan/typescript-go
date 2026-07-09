@@ -146,6 +146,18 @@ func descOracleType(t *checker.Type) string {
 		return "bigint"
 	case flags&checker.TypeFlagsESSymbol != 0:
 		return "symbol"
+	case flags&checker.TypeFlagsUniqueESSymbol != 0:
+		name := ""
+		if t.Symbol() != nil {
+			name = t.Symbol().Name
+		}
+		return "unique-symbol:" + name
+	case flags&checker.TypeFlagsTypeParameter != 0:
+		name := ""
+		if t.Symbol() != nil {
+			name = t.Symbol().Name
+		}
+		return "type-param:" + name
 	case flags&checker.TypeFlagsVoid != 0:
 		return "void"
 	case flags&checker.TypeFlagsUndefined != 0:
@@ -199,6 +211,10 @@ func descArenaType(ta *TypeArena, t TypeIndex) string {
 		return "bigint"
 	case flags&checker.TypeFlagsESSymbol != 0:
 		return "symbol"
+	case ta.Types[t].Kind == typeKindUniqueSymbol:
+		return "unique-symbol:" + ta.ps.NameOf(ta.Types[t].Symbol)
+	case ta.Types[t].Kind == typeKindTypeParameter:
+		return "type-param:" + ta.ps.NameOf(ta.Types[t].Symbol)
 	case flags&checker.TypeFlagsVoid != 0:
 		return "void"
 	case flags&checker.TypeFlagsUndefined != 0:

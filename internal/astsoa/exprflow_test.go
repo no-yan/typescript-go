@@ -571,37 +571,75 @@ func TestExprFlowLockstep(t *testing.T) {
 	runFlowLockstep(t, cases)
 }
 
+// loadCompilerCorpus reads every .ts file under _submodules/TypeScript's
+// src/compiler tree (recursively, including the _namespaces re-export
+// barrel) keyed by its path relative to src/compiler with forward
+// slashes — the format buildOracle expects (it prepends the leading "/").
+// Loading the whole tree, rather than a single file, lets relative imports
+// (e.g. "./_namespaces/ts.js") resolve across the corpus.
+func loadCompilerCorpus(t *testing.T) map[string]string {
+	t.Helper()
+	root := filepath.Join("..", "..", "_submodules", "TypeScript", "src", "compiler")
+	files := map[string]string{}
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() || filepath.Ext(path) != ".ts" {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(rel)] = string(text)
+		return nil
+	})
+	if err != nil {
+		t.Skipf("submodule source unavailable: %v", err)
+	}
+	return files
+}
+
 // TestExprFlowCorpusLockstep drives the flow-narrowing lockstep over real
 // compiler sources: every value-identifier site either matches the oracle's
 // GetTypeAtLocation structurally or resolves to a declared Unsupported skip.
 // It also reports how many oracle-narrowed sites (the
 // TestNarrowingImpactMeasure population) are now verified.
+//
+// The oracle program spans the whole src/compiler tree (not just the files
+// under comparison) so that relative imports resolve normally instead of
+// hitting other-file type names as unresolved-ref skips; comparison sites
+// are still restricted to scanner.ts and binder.ts.
 func TestExprFlowCorpusLockstep(t *testing.T) {
 	if testing.Short() {
 		t.Skip("short mode")
 	}
+	pc := programCase{
+		name:   "compiler-corpus",
+		config: `"target": "es2020", "lib": ["es2020"], "module": "nodenext", "moduleResolution": "nodenext"`,
+		files:  loadCompilerCorpus(t),
+	}
+	p, c, done := buildOracle(t, pc)
+	defer done()
+	ps, idxMaps := buildArenaProgram(t, p)
+	tr := NewTypeResolver(ps, p.Options())
+	ec := NewExprChecker(tr)
+
 	for _, file := range []string{"scanner.ts", "binder.ts"} {
 		t.Run(file, func(t *testing.T) {
-			text, err := os.ReadFile(filepath.Join("..", "..", "_submodules", "TypeScript", "src", "compiler", file))
-			if err != nil {
-				t.Skipf("submodule source unavailable: %v", err)
-			}
-			pc := programCase{
-				name:   file,
-				config: `"noLib": true, "target": "es2020"`,
-				files:  map[string]string{file: string(text)},
-			}
-			p, c, done := buildOracle(t, pc)
-			defer done()
-			ps, idxMaps := buildArenaProgram(t, p)
-			tr := NewTypeResolver(ps, p.Options())
-			ec := NewExprChecker(tr)
-
 			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
 			sites, aliases, unresolved := 0, 0, 0
 			narrowedSites, narrowedCompared := 0, 0
 
 			for fi, f := range p.GetSourceFiles() {
+				if f.FileName() != "/"+file {
+					continue
+				}
 				aid := ArenaId(fi + 1)
 				idx := idxMaps[aid]
 				for n, i := range idx {

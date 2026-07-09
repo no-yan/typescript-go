@@ -720,18 +720,33 @@ func (ec *ExprChecker) isDiscriminantPropertyApprox(t TypeIndex, name string) (b
 		if ta.Flags(pt)&checker.TypeFlagsInstantiable != 0 {
 			return false, false
 		}
-		if ta.Flags(pt)&(checker.TypeFlagsLiteral|checker.TypeFlagsUndefined|checker.TypeFlagsNull) != 0 {
+		// CheckFlagsHasLiteralType mirrors checker.isLiteralType: a union
+		// counts only when every member is a unit type (enum-literal unions
+		// count as-is), a non-union only when it is itself a unit type.
+		if isLiteralTypeArena(ta, pt) {
 			hasLiteral = true
-		}
-		if ta.Flags(pt)&checker.TypeFlagsUnion != 0 {
-			for _, pm := range ta.UnionMembers(pt) {
-				if ta.Flags(pm)&(checker.TypeFlagsLiteral|checker.TypeFlagsUndefined|checker.TypeFlagsNull) != 0 {
-					hasLiteral = true
-				}
-			}
 		}
 	}
 	return nonUniform && hasLiteral, true
+}
+
+// isLiteralTypeArena ports checker.isLiteralType over arena types.
+func isLiteralTypeArena(ta *TypeArena, t TypeIndex) bool {
+	if ta.Flags(t)&checker.TypeFlagsBoolean != 0 {
+		return true
+	}
+	if ta.Flags(t)&checker.TypeFlagsUnion != 0 {
+		if ta.Flags(t)&checker.TypeFlagsEnumLiteral != 0 {
+			return true
+		}
+		for _, m := range ta.UnionMembers(t) {
+			if ta.Flags(m)&checker.TypeFlagsUnit == 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return ta.Flags(t)&checker.TypeFlagsUnit != 0
 }
 
 // propertyTypeOfObject resolves an object type's named property type.

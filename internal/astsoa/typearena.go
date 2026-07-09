@@ -22,6 +22,7 @@ const (
 	typeKindUnion
 	typeKindObject
 	typeKindTypeParameter
+	typeKindUniqueSymbol
 	typeKindUnsupported
 )
 
@@ -93,6 +94,10 @@ type ObjectTypeSoa struct {
 	Mapper                 MapperIndex
 	BasesStart, BasesCount uint32 // span in TypeArena.TypeLists (resolvedBaseTypes)
 	BasesResolved          bool
+	// BaseUnresolved marks that at least one extends clause resolved to an
+	// unported construct: the member set is declared-incomplete (lockstep
+	// counts it as a skip instead of comparing properties).
+	BaseUnresolved bool
 
 	// Declared members of an interface target (resolveDeclaredMembers),
 	// before per-instantiation mapping. Valid when DeclResolved.
@@ -109,6 +114,10 @@ type TypeParameterSoa struct {
 	IsThisType         bool
 	ConstraintResolved bool
 	Constraint         TypeIndex // valid when ConstraintResolved (0 = no constraint)
+	// Fresh clones from signature instantiation (checker.cloneTypeParameter):
+	// constraint = instantiate(constraintOf(Target), Mapper), resolved lazily.
+	Target TypeIndex
+	Mapper MapperIndex
 }
 
 // MapperIndex identifies a type mapper within a TypeArena. 0 is the nil
@@ -195,6 +204,7 @@ type TypeArena struct {
 	bigintLits map[bigintKey]TypeIndex
 	unions     map[uint64][]TypeIndex
 	unsupp     map[GStrIndex]TypeIndex
+	uniqueSyms map[SymbolRef]TypeIndex // `unique symbol` per declaring symbol
 
 	// strictNullChecks mirrors the checker option: outside strict mode,
 	// union construction drops nullable members (checker.addTypeToUnion).
@@ -245,6 +255,7 @@ func NewTypeArena(ps *ProgramSymbols) *TypeArena {
 		bigintLits:     make(map[bigintKey]TypeIndex),
 		unions:         make(map[uint64][]TypeIndex),
 		unsupp:         make(map[GStrIndex]TypeIndex),
+		uniqueSyms:     make(map[SymbolRef]TypeIndex),
 		refInsts:       make(map[instKey][]TypeIndex),
 		anonInsts:      make(map[instKey][]TypeIndex),
 		instCache:      make(map[instPair]TypeIndex),
@@ -279,6 +290,36 @@ func (ta *TypeArena) newIntrinsic(flags checker.TypeFlags, name string) TypeInde
 	p := uint32(len(ta.pIntrinsic))
 	ta.pIntrinsic = append(ta.pIntrinsic, IntrinsicTypeSoa{Name: ta.ps.Intern(name)})
 	return ta.newType(flags, checker.ObjectFlagsNone, typeKindIntrinsic, p)
+}
+
+// HasUnresolvedBase reports whether a type's member set is declared
+// incomplete because an extends clause resolved to an unported construct
+// (checks the target chain for references and instantiations).
+func (ta *TypeArena) HasUnresolvedBase(t TypeIndex) bool {
+	for t != 0 && ta.IsObject(t) {
+		o := ta.Object(t)
+		if o.BaseUnresolved {
+			return true
+		}
+		if o.Target == 0 || o.Target == t {
+			return false
+		}
+		t = o.Target
+	}
+	return false
+}
+
+// GetUniqueESSymbolType mirrors checker.getESSymbolLikeTypeForNode's
+// uniqueESSymbolTypes interning: one `unique symbol` type per declaring
+// symbol (integer-keyed, noscan bucket).
+func (ta *TypeArena) GetUniqueESSymbolType(sym SymbolRef) TypeIndex {
+	if t, ok := ta.uniqueSyms[sym]; ok {
+		return t
+	}
+	t := ta.newType(checker.TypeFlagsUniqueESSymbol, checker.ObjectFlagsNone, typeKindUniqueSymbol, 0)
+	ta.Types[t].Symbol = sym
+	ta.uniqueSyms[sym] = t
+	return t
 }
 
 // Flags returns a type's flags.

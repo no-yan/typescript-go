@@ -1031,6 +1031,15 @@ func (ec *ExprChecker) typeOfDottedName(aid ArenaId, node NodeIndex) (TypeIndex,
 // symbol categories.
 func (ec *ExprChecker) explicitTypeOfSymbol(sym SymbolRef) (TypeIndex, bool) {
 	ta := ec.arena()
+	// getExplicitTypeOfSymbol starts with resolveSymbol: chase non-local
+	// aliases (e.g. a namespace import used as a dotted-name root).
+	if ec.ps.isNonLocalAlias(sym) {
+		target := ec.ps.ResolveAlias(sym)
+		if target.Sym == 0 {
+			return 0, false // unresolvable alias: never silently "no effects"
+		}
+		sym = ec.ps.getMerged(target)
+	}
 	flags := ec.ps.FlagsOf(sym)
 	if flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsClass|ast.SymbolFlagsValueModule) != 0 {
 		t := ec.tr.TypeOfSymbol(sym)

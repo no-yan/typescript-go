@@ -1,10 +1,13 @@
 package astsoa
 
 import (
+	"fmt"
+	"math"
 	"slices"
 
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/checker"
+	"github.com/microsoft/typescript-go/internal/jsnum"
 )
 
 // This file is the second type-world slice: declared types of non-generic
@@ -74,7 +77,9 @@ func (tr *TypeResolver) nodeSymbol(nr NodeRef) SymbolRef {
 func (tr *TypeResolver) membersEmpty(sym SymbolRef) bool {
 	n := 0
 	tr.handleEntries(tr.ps.membersOf(sym), func(GStrIndex, SymbolRef) { n++ })
-	return n == 0
+	// The checker tests getMembersOfSymbol, which includes late-bound
+	// members ([Symbol.X]-only literals are not the empty literal).
+	return n == 0 && len(tr.lateBoundMembers(sym)) == 0
 }
 
 // handleEntries iterates a symbol table handle in name-sorted order (the
@@ -172,10 +177,186 @@ func (tr *TypeResolver) declaredMembersOf(t TypeIndex) (props []SymbolRef, callS
 			props = append(props, ref)
 		}
 	})
+	props = append(props, tr.lateBoundMembers(sym)...)
 	callSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameCall)))
 	ctorSigs = tr.signaturesOfSymbol(tr.ps.lookupHandle(members, tr.ps.Intern(ast.InternalSymbolNameNew)))
 	indexInfos = tr.indexInfosOfSymbol(sym)
 	return props, callSigs, ctorSigs, indexInfos
+}
+
+// ── late-bound members (getResolvedMembersOrExportsOfSymbol subset) ────────
+
+// lateBoundMembers ports the non-static arm of
+// checker.getResolvedMembersOrExportsOfSymbol: walk the owning symbol's
+// declarations for members with late-bindable computed names ([Symbol.X]
+// members in the libs) and bind them under their unique-symbol or literal
+// names. Class statics (the resolved-exports arm) and late-bound index
+// signatures stay out of scope with class declared types.
+func (tr *TypeResolver) lateBoundMembers(parent SymbolRef) []SymbolRef {
+	var out []SymbolRef
+	seen := map[SymbolRef]bool{}
+	for _, decl := range tr.ps.DeclsOf(parent) {
+		a := tr.fileArena(decl.Arena)
+		var members ListIndex
+		switch a.Kind(decl.Node) {
+		case ast.KindInterfaceDeclaration:
+			members = a.AsInterfaceDeclaration(decl.Node).Members
+		case ast.KindTypeLiteral:
+			members = a.AsTypeLiteralNode(decl.Node).Members
+		default:
+			continue
+		}
+		for _, m := range a.ListNodes(members) {
+			nameNode := memberNameNode(a, m)
+			if nameNode == 0 || a.Kind(nameNode) != ast.KindComputedPropertyName {
+				continue
+			}
+			// Same-name declarations merge into one late symbol
+			// (addDeclarationToLateBoundSymbol), e.g. overloaded
+			// [Symbol.replace] signatures.
+			if late := tr.lateBindMember(parent, NodeRef{Arena: decl.Arena, Node: m}, nameNode); late.Sym != 0 && !seen[late] {
+				seen[late] = true
+				out = append(out, late)
+			}
+		}
+	}
+	return out
+}
+
+// lateBindMember ports checker.lateBindMember for one declaration: type the
+// computed-name expression, derive the member name, and materialize a
+// program-level symbol carrying the declaration. Unresolvable names yield
+// the nil ref (the member then surfaces as a missing-prop mismatch, never a
+// wrong-name pass).
+func (tr *TypeResolver) lateBindMember(parent SymbolRef, member NodeRef, nameNode NodeIndex) SymbolRef {
+	if late, ok := tr.lateBound[member]; ok {
+		return late
+	}
+	// Recursion guard: the checker falls back to the early-bound name.
+	tr.lateBound[member] = SymbolRef{}
+	a := tr.fileArena(member.Arena)
+	expr := a.AsComputedPropertyName(nameNode).Expression
+	if !isEntityNameAST(a, expr) {
+		return SymbolRef{}
+	}
+	name := tr.lateBoundNameFromType(tr.typeOfEntityNameExpression(NodeRef{Arena: member.Arena, Node: expr}))
+	if name == 0 {
+		return SymbolRef{}
+	}
+	flags := ast.SymbolFlagsNone
+	if declSym := tr.ps.Files[member.Arena].Syms.NodeSymbols[member.Node]; declSym != 0 {
+		flags = tr.ps.Files[member.Arena].Syms.Symbols[declSym].Flags
+	}
+	// Merge into an existing late symbol of the same name under the same
+	// parent (addDeclarationToLateBoundSymbol).
+	if prior, ok := tr.lateByName[lateKey{parent, name}]; ok {
+		tr.ps.PSymbols[prior.Sym].Flags |= flags
+		tr.ps.appendPDecl(prior.Sym, member)
+		tr.lateBound[member] = prior
+		return prior
+	}
+	late := tr.ps.newPSymbol(flags, name)
+	tr.ps.PSymbols[late.Sym].Parent = parent
+	tr.ps.PSymbols[late.Sym].ValueDeclaration = member
+	tr.ps.appendPDecl(late.Sym, member)
+	tr.lateBound[member] = late
+	tr.lateByName[lateKey{parent, name}] = late
+	return late
+}
+
+type lateKey struct {
+	Parent SymbolRef
+	Name   GStrIndex
+}
+
+// lateBoundNameFromType ports getPropertyNameFromType. Unique-symbol names
+// carry an arena-local id suffix; the oracle's suffix is its own symbol id,
+// so lockstep comparators canonicalize both to the "\xFE@name" stem.
+func (tr *TypeResolver) lateBoundNameFromType(t TypeIndex) GStrIndex {
+	ta := tr.ta
+	switch {
+	case ta.Flags(t)&checker.TypeFlagsStringLiteral != 0:
+		return ta.Literal(t).Str
+	case ta.Flags(t)&checker.TypeFlagsNumberLiteral != 0:
+		v := jsnum.Number(math.Float64frombits(ta.Literal(t).NumBits))
+		return tr.ps.Intern(v.String())
+	case ta.Flags(t)&checker.TypeFlagsUniqueESSymbol != 0:
+		sym := ta.Types[t].Symbol
+		return tr.ps.Intern(fmt.Sprintf("%s@%s@a%d.%d",
+			ast.InternalSymbolNamePrefix, tr.ps.NameOf(sym), sym.Arena, sym.Sym))
+	}
+	return 0
+}
+
+// typeOfEntityNameExpression types the entity-name expressions late binding
+// needs (`Symbol.iterator`-shaped names), mirroring what
+// checker.checkExpressionCached resolves for them: identifier → symbol type,
+// property access → member type. Anything else is a declared Unsupported.
+func (tr *TypeResolver) typeOfEntityNameExpression(nr NodeRef) TypeIndex {
+	a := tr.fileArena(nr.Arena)
+	ta := tr.ta
+	switch a.Kind(nr.Node) {
+	case ast.KindIdentifier:
+		name := a.AsIdentifier(nr.Node).Text
+		sym := tr.resolver(nr.Arena).ResolveRef(nr.Node, name, ast.SymbolFlagsValue|ast.SymbolFlagsExportValue)
+		if sym.Sym == 0 || sym == ArgumentsRef {
+			return ta.Unsupported("late:unresolved-name")
+		}
+		return tr.TypeOfSymbol(tr.ps.getMerged(tr.ps.exportTwinRef(sym)))
+	case ast.KindPropertyAccessExpression:
+		pa := a.AsPropertyAccessExpression(nr.Node)
+		left := tr.typeOfEntityNameExpression(NodeRef{Arena: nr.Arena, Node: pa.Expression})
+		if _, bad := ta.IsUnsupported(left); bad {
+			return left
+		}
+		if !ta.IsObject(left) || a.Kind(pa.Name) != ast.KindIdentifier {
+			return ta.Unsupported("late:nonobject")
+		}
+		name := tr.ps.GStr(nr.Arena, a.AsIdentifier(pa.Name).Text)
+		tr.ResolveMembers(left)
+		for _, p := range ta.Props(left) {
+			if tr.ps.nameOf(p) == name {
+				return tr.TypeOfMember(p)
+			}
+		}
+		return ta.Unsupported("late:prop-missing")
+	}
+	return ta.Unsupported("late:expr")
+}
+
+// memberNameNode returns a member declaration's name node, or 0.
+func memberNameNode(a *Arena, m NodeIndex) NodeIndex {
+	switch a.Kind(m) {
+	case ast.KindPropertySignature:
+		return a.AsPropertySignatureDeclaration(m).Name
+	case ast.KindPropertyDeclaration:
+		return a.AsPropertyDeclaration(m).Name
+	case ast.KindMethodSignature:
+		return a.AsMethodSignatureDeclaration(m).Name
+	case ast.KindMethodDeclaration:
+		return a.AsMethodDeclaration(m).Name
+	case ast.KindGetAccessor:
+		return a.AsGetAccessorDeclaration(m).Name
+	case ast.KindSetAccessor:
+		return a.AsSetAccessorDeclaration(m).Name
+	}
+	return 0
+}
+
+// isEntityNameAST ports isLateBindableAST's shape check.
+func isEntityNameAST(a *Arena, n NodeIndex) bool {
+	for {
+		switch a.Kind(n) {
+		case ast.KindIdentifier:
+			return true
+		case ast.KindPropertyAccessExpression:
+			n = a.AsPropertyAccessExpression(n).Expression
+		case ast.KindElementAccessExpression:
+			n = a.AsElementAccessExpression(n).Expression
+		default:
+			return false
+		}
+	}
 }
 
 // setMembers writes the resolved spans, re-fetching the payload after any
@@ -321,9 +502,10 @@ func (tr *TypeResolver) resolveInstantiatedAnonymousMembers(t TypeIndex) {
 	tr.setMembers(t, props, callSigs, ctorSigs, indexInfos)
 }
 
-// instantiateSignatures / instantiateSignature mirror the checker
-// (simplified: signature type parameters are not fresh-cloned; generic
-// method constraints re-fix is out of slice scope).
+// instantiateSignatures / instantiateSignature mirror the checker,
+// including the fresh clone of the signature's own type parameters
+// (cloneTypeParameter + combineTypeMappers), so generic-method constraints
+// instantiate in context.
 func (tr *TypeResolver) instantiateSignatures(sigs []SigIndex, m MapperIndex) []SigIndex {
 	if len(sigs) == 0 {
 		return nil
@@ -335,8 +517,40 @@ func (tr *TypeResolver) instantiateSignatures(sigs []SigIndex, m MapperIndex) []
 	return out
 }
 
+// sigTypeParams returns the declared type parameter types of a signature's
+// declaration.
+func (tr *TypeResolver) sigTypeParams(d NodeRef) []TypeIndex {
+	list := tr.declTypeParams(d)
+	if list == 0 {
+		return nil
+	}
+	a := tr.fileArena(d.Arena)
+	nodes := a.ListNodes(list)
+	out := make([]TypeIndex, 0, len(nodes))
+	for _, n := range nodes {
+		sym := tr.ps.Files[d.Arena].Syms.NodeSymbols[n]
+		if sym == 0 {
+			continue
+		}
+		out = append(out, tr.DeclaredTypeOfTypeParameter(tr.ps.getMerged(SymbolRef{Arena: d.Arena, Sym: sym})))
+	}
+	return out
+}
+
 func (tr *TypeResolver) instantiateSignature(s SigIndex, m MapperIndex) SigIndex {
 	sig := tr.ta.Sigs[s] // copy
+	if tps := tr.sigTypeParams(sig.Decl); len(tps) != 0 {
+		fresh := make([]TypeIndex, len(tps))
+		for i, tp := range tps {
+			fresh[i] = tr.ta.NewTypeParameter(tr.ta.Types[tp].Symbol)
+		}
+		m = tr.ta.CombineMappers(tr.ta.NewArrayMapper(tps, fresh), m)
+		for i, tp := range tps {
+			p := tr.ta.TypeParam(fresh[i])
+			p.Target = tp
+			p.Mapper = m
+		}
+	}
 	params := slices.Clone(tr.ta.ParamLists[sig.ParamStart : sig.ParamStart+sig.ParamCount])
 	for i, p := range params {
 		params[i] = tr.instantiateSymbol(p, m)

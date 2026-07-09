@@ -244,18 +244,37 @@ func (cc *cmpCtx) compare(path string, want *checker.Type, got TypeIndex) {
 	}
 }
 
+// canonicalMemberName strips the symbol-id suffix from late-bound names:
+// the oracle uses its symbol ids, the arena its (arena, index) pairs.
+func canonicalMemberName(name string) string {
+	if strings.HasPrefix(name, "\xFE@") {
+		if i := strings.LastIndexByte(name, '@'); i > 1 {
+			return name[:i]
+		}
+	}
+	return name
+}
+
 func (cc *cmpCtx) compareMembers(path string, want *checker.Type, got TypeIndex) {
 	ta := cc.tr.Arena()
 	cc.tr.ResolveMembers(got)
+	if ta.HasUnresolvedBase(got) {
+		// A base failed on an unported construct: the arena member set is
+		// declared incomplete, not comparable.
+		cc.skips["members:base-unresolved"]++
+		return
+	}
 
-	// Properties, matched by name.
+	// Properties, matched by name. Late-bound unique-symbol members carry
+	// implementation-specific id suffixes on both sides; canonicalize to the
+	// "\xFE@name" stem before pairing.
 	oProps := map[string]*ast.Symbol{}
 	for _, p := range cc.c.GetPropertiesOfType(want) {
-		oProps[p.Name] = p
+		oProps[canonicalMemberName(p.Name)] = p
 	}
 	aProps := map[string]SymbolRef{}
 	for _, ref := range ta.Props(got) {
-		aProps[cc.tr.ps.NameOf(ref)] = ref
+		aProps[canonicalMemberName(cc.tr.ps.NameOf(ref))] = ref
 	}
 	if len(oProps) != len(aProps) {
 		cc.fail(path, "prop count: oracle %d (%v), arena %d (%v)", len(oProps), keysOf(oProps), len(aProps), keysOf(aProps))
