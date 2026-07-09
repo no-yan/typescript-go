@@ -160,8 +160,14 @@ func (tr *TypeResolver) declaredMembersOf(t TypeIndex) (props []SymbolRef, callS
 		// and module" branch: members come from exports (empty for interface
 		// methods), call signatures from the symbol's own declarations. The
 		// interface-flag guard keeps merged namespace+interface symbols from
-		// leaking exports into the interface's declared members.
-		tr.handleEntries(tr.ps.exportsOf(sym), func(g GStrIndex, ref SymbolRef) {
+		// leaking exports into the interface's declared members. Module
+		// symbols go through getExportsOfSymbol → getExportsOfModule, which
+		// expands `export *` chains (alias.go).
+		exports := tr.ps.exportsOf(sym)
+		if flags&ast.SymbolFlagsModule != 0 {
+			exports = tableHandle{pt: tr.ps.ExportsOfModule(sym)}
+		}
+		tr.handleEntries(exports, func(g GStrIndex, ref SymbolRef) {
 			if tr.isNamedMember(g, ref) {
 				props = append(props, ref)
 			}

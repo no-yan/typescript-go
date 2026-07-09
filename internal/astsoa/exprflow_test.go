@@ -655,8 +655,9 @@ func TestExprFlowCorpusLockstep(t *testing.T) {
 						unresolved++
 						continue
 					case sym.Flags&ast.SymbolFlagsAlias != 0:
+						// Alias resolution is ported: these sites compare like
+						// any other (still counted for reporting).
 						aliases++
-						continue
 					}
 					sites++
 					if sym.Flags&ast.SymbolFlagsExportValue != 0 && sym.ExportSymbol != nil {

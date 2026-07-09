@@ -17,6 +17,20 @@ import (
 // union normalization, and (cross-file) alias resolution.
 var typeCases = []programCase{
 	{
+		// Type parameter defaults must come from the declared default type,
+		// instantiated in context (fillMissingTypeArguments) — pinned here
+		// because the corpus only exercises defaults behind generic-alias
+		// skips, where a wrong default would be invisible.
+		name:   "type-param-defaults",
+		config: `"noLib": true, "target": "es2020"`,
+		files: map[string]string{
+			"a.ts": `interface Box<T, U = string, V = U> { v: T; u: U; w: V }
+let b: Box<number>;
+let c: Box<number, boolean>;
+`,
+		},
+	},
+	{
 		name:   "literals-widening",
 		config: `"noLib": true, "target": "es2020"`,
 		files: map[string]string{
