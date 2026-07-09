@@ -108,6 +108,39 @@ export {};
 		},
 	},
 	{
+		name:   "call-typeargs",
+		config: `"target": "es5", "lib": ["es5"]`,
+		files: map[string]string{
+			"main.ts": `declare function id<T>(x: T): T;
+declare const s: string;
+declare const n: number;
+const t1 = id<string>(s);
+const t2 = id<number>(n);
+declare function pair<A, B>(a: A, b: B): { first: A; second: B };
+const t3 = pair<string, number>(s, n);
+declare function wrap<T, U = T[]>(x: T): U;
+const t4 = wrap<string>(s);
+declare function bounded<T extends number>(x: T): T[];
+const t5 = bounded<1>(1);
+declare function twice<T extends string>(x: T): 1;
+declare function twice<T extends number>(x: T): 2;
+const t6 = twice<number>(n);
+interface Box<T> { get<U extends T>(fallback: U): T | U }
+declare const box: Box<string | number>;
+const t7 = box.get<"z">("z");
+namespace NS {
+	export function mk<T>(x: T): T[] { return [x]; }
+}
+const t8 = NS.mk<boolean>(true);
+interface GenCtor { new <T>(v: T): Box<T> }
+declare const GC: GenCtor;
+const t9 = new GC<string>(s);
+const t10 = t9.get<"a">("a");
+export {};
+`,
+		},
+	},
+	{
 		name:   "call-lib",
 		config: `"target": "es5", "lib": ["es5"]`,
 		files: map[string]string{
@@ -136,6 +169,7 @@ func callProbeExprKind(k ast.Kind) bool {
 var allowedCallSkips = []string{
 	"return-inference", // NS.noRet: body inference is out of scope
 	"expr:object-literal",
+	"typenode:KindTypePredicate", // lib type nodes reached through instantiated members
 }
 
 // TestCallLockstep compares call/new expression types (and every other

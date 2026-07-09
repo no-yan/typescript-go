@@ -641,6 +641,12 @@ func (tr *TypeResolver) outerTypeParametersOfNode(d NodeRef) []TypeIndex {
 	var out []TypeIndex
 	for n := a.Parent(d.Node); n != 0; n = a.Parent(n) {
 		if a.Kind(n) != ast.KindInterfaceDeclaration {
+			// Signature-bearing declarations contribute their own type
+			// parameters (checker.getOuterTypeParameters walks these too).
+			outer := NodeRef{Arena: d.Arena, Node: n}
+			if tr.declTypeParams(outer) != 0 {
+				out = append(out, tr.sigTypeParams(outer)...)
+			}
 			continue
 		}
 		ifaceSym := tr.nodeSymbol(NodeRef{Arena: d.Arena, Node: n})

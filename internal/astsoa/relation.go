@@ -1180,7 +1180,7 @@ func (r *Relater) signatureRelatedTo(source, target SigIndex, erase bool, inters
 func (r *Relater) erasedSignature(s SigIndex) SigIndex {
 	ec := r.ec
 	ta := ec.arena()
-	tps := ec.tr.sigTypeParams(ta.Sigs[s].Decl)
+	tps := ec.tr.signatureTypeParams(s)
 	if len(tps) == 0 {
 		return s
 	}
@@ -1221,7 +1221,7 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 	if sourceHasMoreParameters {
 		return checker.TernaryFalse
 	}
-	if len(ec.tr.sigTypeParams(ta.Sigs[source].Decl)) != 0 {
+	if len(ec.tr.signatureTypeParams(source)) != 0 {
 		// instantiateSignatureInContextOf needs inference (unported); the
 		// erased paths never reach here.
 		return r.fail()

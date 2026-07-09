@@ -159,6 +159,8 @@ type SignatureSoa struct {
 	Return                 TypeIndex // 0 = not yet resolved
 	Target                 SigIndex  // instantiated signatures: the source signature
 	Mapper                 MapperIndex
+	TPStart, TPCount       uint32 // fresh type parameters of a generic instantiation
+	Erased                 bool   // type parameters consumed by type arguments
 }
 
 // IndexInfoSoa mirrors checker.IndexInfo without the declaration pointer.

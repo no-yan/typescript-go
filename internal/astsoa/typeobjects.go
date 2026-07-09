@@ -538,8 +538,37 @@ func (tr *TypeResolver) sigTypeParams(d NodeRef) []TypeIndex {
 }
 
 func (tr *TypeResolver) instantiateSignature(s SigIndex, m MapperIndex) SigIndex {
+	return tr.instantiateSignatureEx(s, m, false)
+}
+
+// signatureTypeParams returns a signature's own type parameters: the fresh
+// clones for generic instantiations, none for erased instantiations, and the
+// declared ones otherwise (checker Signature.typeParameters).
+func (tr *TypeResolver) signatureTypeParams(s SigIndex) []TypeIndex {
+	sig := tr.ta.Sigs[s]
+	switch {
+	case sig.Erased:
+		return nil
+	case sig.TPCount != 0:
+		return tr.ta.listSpan(sig.TPStart, sig.TPCount)
+	default:
+		return tr.sigTypeParams(sig.Decl)
+	}
+}
+
+// instantiateSignatureWithTypeArgs mirrors checker.getSignatureInstantiation:
+// fill missing type arguments from defaults, then instantiate with
+// eraseTypeParameters=true (the resulting signature is not generic).
+func (tr *TypeResolver) instantiateSignatureWithTypeArgs(s SigIndex, typeArgs []TypeIndex) SigIndex {
+	tps := tr.signatureTypeParams(s)
+	filled := tr.fillMissingTypeArguments(typeArgs, tps)
+	return tr.instantiateSignatureEx(s, tr.ta.NewArrayMapper(tps, filled), true)
+}
+
+func (tr *TypeResolver) instantiateSignatureEx(s SigIndex, m MapperIndex, erase bool) SigIndex {
 	sig := tr.ta.Sigs[s] // copy
-	if tps := tr.sigTypeParams(sig.Decl); len(tps) != 0 {
+	var tpStart, tpCount uint32
+	if tps := tr.signatureTypeParams(s); len(tps) != 0 && !erase {
 		fresh := make([]TypeIndex, len(tps))
 		for i, tp := range tps {
 			fresh[i] = tr.ta.NewTypeParameter(tr.ta.Types[tp].Symbol)
@@ -550,6 +579,7 @@ func (tr *TypeResolver) instantiateSignature(s SigIndex, m MapperIndex) SigIndex
 			p.Target = tp
 			p.Mapper = m
 		}
+		tpStart, tpCount = tr.ta.typeList(fresh)
 	}
 	params := slices.Clone(tr.ta.ParamLists[sig.ParamStart : sig.ParamStart+sig.ParamCount])
 	for i, p := range params {
@@ -567,6 +597,9 @@ func (tr *TypeResolver) instantiateSignature(s SigIndex, m MapperIndex) SigIndex
 		MinArgs:    sig.MinArgs,
 		Target:     s,
 		Mapper:     m,
+		TPStart:    tpStart,
+		TPCount:    tpCount,
+		Erased:     erase || sig.Erased,
 	})
 	return ns
 }
@@ -742,6 +775,14 @@ func (tr *TypeResolver) declTypeParams(d NodeRef) ListIndex {
 		return a.AsFunctionTypeNode(d.Node).TypeParameters
 	case ast.KindConstructorType:
 		return a.AsConstructorTypeNode(d.Node).TypeParameters
+	case ast.KindFunctionDeclaration:
+		return a.AsFunctionDeclaration(d.Node).TypeParameters
+	case ast.KindMethodDeclaration:
+		return a.AsMethodDeclaration(d.Node).TypeParameters
+	case ast.KindFunctionExpression:
+		return a.AsFunctionExpression(d.Node).TypeParameters
+	case ast.KindArrowFunction:
+		return a.AsArrowFunction(d.Node).TypeParameters
 	}
 	return 0
 }

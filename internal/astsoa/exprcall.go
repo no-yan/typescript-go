@@ -96,8 +96,9 @@ func (ec *ExprChecker) resolveSignatureWorker(nr NodeRef) (callResolution, bool)
 			return unsupportedCall("call:chain")
 		}
 	}
-	if typeArgs != 0 && len(a.ListNodes(typeArgs)) != 0 {
-		return unsupportedCall("call:type-args")
+	var typeArgNodes []NodeIndex
+	if typeArgs != 0 {
+		typeArgNodes = a.ListNodes(typeArgs)
 	}
 	switch a.Kind(calleeNode) {
 	case ast.KindSuperKeyword:
@@ -168,13 +169,13 @@ func (ec *ExprChecker) resolveSignatureWorker(nr NodeRef) (callResolution, bool)
 	// chooseOverload: subtype pass first when multiple candidates, then the
 	// assignable pass (checker.resolveCall).
 	if len(candidates) > 1 {
-		if sig, okc, sup := ec.chooseOverload(nr, candidates, args, RelationSubtype); sup {
+		if sig, okc, sup := ec.chooseOverload(nr, candidates, args, typeArgNodes, RelationSubtype); sup {
 			return unsupportedCall("")
 		} else if okc {
 			return callResolution{sig: sig}, true
 		}
 	}
-	if sig, okc, sup := ec.chooseOverload(nr, candidates, args, RelationAssignable); sup {
+	if sig, okc, sup := ec.chooseOverload(nr, candidates, args, typeArgNodes, RelationAssignable); sup {
 		return unsupportedCall("")
 	} else if okc {
 		return callResolution{sig: sig}, true
@@ -242,28 +243,117 @@ func (ec *ExprChecker) reorderCandidates(signatures []SigIndex) []SigIndex {
 	return result
 }
 
-// chooseOverload mirrors checker.chooseOverload for non-generic candidates.
-// Returns (sig, matched, unsupported).
-func (ec *ExprChecker) chooseOverload(nr NodeRef, candidates []SigIndex, args []NodeIndex, kind RelationKind) (SigIndex, bool, bool) {
-	ta := ec.arena()
+// chooseOverload mirrors checker.chooseOverload. Generic candidates resolve
+// through explicit type arguments (checkTypeArguments) when present; type
+// argument inference is out of scope. Returns (sig, matched, unsupported).
+func (ec *ExprChecker) chooseOverload(nr NodeRef, candidates []SigIndex, args []NodeIndex, typeArgNodes []NodeIndex, kind RelationKind) (SigIndex, bool, bool) {
 	for _, candidate := range candidates {
-		if !ec.hasCorrectArity(nr, args, candidate) {
+		if !ec.hasCorrectTypeArgumentArity(candidate, typeArgNodes) || !ec.hasCorrectArity(nr, args, candidate) {
 			continue
 		}
-		if len(ec.tr.sigTypeParams(ta.Sigs[candidate].Decl)) != 0 {
-			// A generic candidate with correct arity needs type argument
-			// inference to accept or reject — the verdict is out of scope.
-			return 0, false, true
+		checkCandidate := candidate
+		if len(ec.tr.signatureTypeParams(candidate)) != 0 {
+			if len(typeArgNodes) == 0 {
+				// A generic candidate with correct arity needs type argument
+				// inference to accept or reject — the verdict is out of scope.
+				return 0, false, true
+			}
+			typeArgTypes, okArgs, sup := ec.checkTypeArguments(candidate, nr.Arena, typeArgNodes)
+			if sup {
+				return 0, false, true
+			}
+			if !okArgs {
+				// candidateForTypeArgumentError: constraint violation.
+				continue
+			}
+			checkCandidate = ec.tr.instantiateSignatureWithTypeArgs(candidate, typeArgTypes)
+			// A generic non-array rest type may change arity under
+			// instantiation; such rest types are unported shapes.
+			if sup := ec.hasNonArrayRestType(candidate); sup {
+				return 0, false, true
+			}
 		}
-		applicable, sup := ec.isSignatureApplicable(nr, args, candidate, kind)
+		applicable, sup := ec.isSignatureApplicable(nr, args, checkCandidate, kind)
 		if sup {
 			return 0, false, true
 		}
 		if applicable {
-			return candidate, true, false
+			return checkCandidate, true, false
 		}
 	}
 	return 0, false, false
+}
+
+// hasCorrectTypeArgumentArity mirrors checker.hasCorrectTypeArgumentArity.
+func (ec *ExprChecker) hasCorrectTypeArgumentArity(s SigIndex, typeArgNodes []NodeIndex) bool {
+	if len(typeArgNodes) == 0 {
+		return true
+	}
+	tps := ec.tr.signatureTypeParams(s)
+	return len(typeArgNodes) >= ec.tr.minTypeArgumentCount(tps) && len(typeArgNodes) <= len(tps)
+}
+
+// checkTypeArguments mirrors checker.checkTypeArguments: resolve the type
+// argument nodes, fill defaults, and check each explicit argument against
+// its instantiated constraint. Returns (types, ok, unsupported); ok=false
+// means a constraint violation (candidateForTypeArgumentError).
+func (ec *ExprChecker) checkTypeArguments(s SigIndex, aid ArenaId, typeArgNodes []NodeIndex) ([]TypeIndex, bool, bool) {
+	tr := ec.tr
+	ta := ec.arena()
+	tps := tr.signatureTypeParams(s)
+	argTypes := make([]TypeIndex, len(typeArgNodes))
+	for i, n := range typeArgNodes {
+		t := tr.TypeFromTypeNode(NodeRef{Arena: aid, Node: n})
+		if _, bad := ta.IsUnsupported(t); bad {
+			return nil, false, true
+		}
+		argTypes[i] = t
+	}
+	filled := tr.fillMissingTypeArguments(argTypes, tps)
+	for _, t := range filled {
+		if _, bad := ta.IsUnsupported(t); bad {
+			return nil, false, true
+		}
+	}
+	var mapper MapperIndex
+	for i := range typeArgNodes {
+		constraint := tr.ConstraintOfTypeParameter(tps[i])
+		if constraint == 0 {
+			continue
+		}
+		if _, bad := ta.IsUnsupported(constraint); bad {
+			return nil, false, true
+		}
+		if mapper == 0 {
+			mapper = ta.NewArrayMapper(tps, filled)
+		}
+		target := tr.getTypeWithThisArgument(tr.InstantiateType(constraint, mapper), filled[i])
+		verdict, ok := ec.IsTypeRelatedTo(filled[i], target, RelationAssignable)
+		if !ok {
+			return nil, false, true
+		}
+		if !verdict {
+			return nil, false, false
+		}
+	}
+	return filled, true, false
+}
+
+// hasNonArrayRestType mirrors checker.getNonArrayRestType != nil as an
+// unsupported marker: tuple- or type-parameter-typed rest parameters change
+// arity under instantiation and are unported shapes.
+func (ec *ExprChecker) hasNonArrayRestType(s SigIndex) bool {
+	if !ec.hasRest(s) {
+		return false
+	}
+	ta := ec.arena()
+	sig := ta.Sigs[s]
+	restParam := ta.ParamLists[sig.ParamStart+sig.ParamCount-1]
+	t := ec.tr.TypeOfParameter(restParam)
+	if _, bad := ta.IsUnsupported(t); bad {
+		return true
+	}
+	return !ec.isArrayType(t) && ta.Flags(t)&checker.TypeFlagsAny == 0
 }
 
 // hasCorrectArity mirrors checker.hasCorrectArity's default arm (calls and
