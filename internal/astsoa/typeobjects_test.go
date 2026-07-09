@@ -128,27 +128,63 @@ func (cc *cmpCtx) fail(path, format string, args ...any) {
 	}
 }
 
-// unionSortKey gives a stable, symbol-aware shallow key so union members can
-// be paired across implementations before recursing.
+// unionSortKey gives a stable, symbol-aware key so union members can be
+// paired across implementations before recursing. Reference types include
+// their type-argument keys (bounded depth): same-symbol instantiations like
+// ConcatArray<E> vs ConcatArray<ConcatArray<E>> would otherwise tie and pair
+// arbitrarily.
+const unionKeyDepth = 3
+
 func oracleUnionKey(c *checker.Checker, m *checker.Type) string {
+	return oracleUnionKeyAtDepth(c, m, unionKeyDepth)
+}
+
+func oracleUnionKeyAtDepth(c *checker.Checker, m *checker.Type, depth int) string {
 	if m.Flags()&checker.TypeFlagsObject != 0 {
 		name := ""
 		if m.Symbol() != nil {
 			name = m.Symbol().Name
 		}
-		return "object:" + name
+		key := "object:" + name
+		if depth > 0 && m.ObjectFlags()&checker.ObjectFlagsReference != 0 {
+			key += "<"
+			for i, arg := range c.GetTypeArguments(m) {
+				if i > 0 {
+					key += ","
+				}
+				key += oracleUnionKeyAtDepth(c, arg, depth-1)
+			}
+			key += ">"
+		}
+		return key
 	}
 	return descOracleType(m)
 }
 
 func arenaUnionKey(tr *TypeResolver, m TypeIndex) string {
+	return arenaUnionKeyAtDepth(tr, m, unionKeyDepth)
+}
+
+func arenaUnionKeyAtDepth(tr *TypeResolver, m TypeIndex, depth int) string {
 	ta := tr.Arena()
 	if ta.IsObject(m) {
 		name := ""
 		if sym := ta.Types[m].Symbol; sym.Sym != 0 {
 			name = tr.ps.NameOf(sym)
 		}
-		return "object:" + name
+		key := "object:" + name
+		if depth > 0 && ta.Types[m].ObjectFlags&checker.ObjectFlagsReference != 0 {
+			o := ta.Object(m)
+			key += "<"
+			for i, arg := range ta.listSpan(o.ArgsStart, o.ArgsCount) {
+				if i > 0 {
+					key += ","
+				}
+				key += arenaUnionKeyAtDepth(tr, arg, depth-1)
+			}
+			key += ">"
+		}
+		return key
 	}
 	return descArenaType(ta, m)
 }

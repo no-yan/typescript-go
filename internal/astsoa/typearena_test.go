@@ -125,6 +125,17 @@ let t9: Local;
 
 // ── structural descriptors (order-insensitive comparison) ──────────────────
 
+func oracleEnumName(t *checker.Type) string {
+	s := t.Symbol()
+	if s == nil {
+		return ""
+	}
+	if s.Parent != nil {
+		return s.Parent.Name + "." + s.Name
+	}
+	return s.Name
+}
+
 func descOracleType(t *checker.Type) string {
 	flags := t.Flags()
 	switch {
@@ -138,7 +149,22 @@ func descOracleType(t *checker.Type) string {
 		if flags&checker.TypeFlagsBoolean != 0 {
 			b = ":boolean"
 		}
+		if flags&checker.TypeFlagsEnumLiteral != 0 {
+			b += ":enum(" + oracleEnumName(t) + ")"
+		}
 		return "union" + b + "{" + strings.Join(members, ",") + "}"
+	case flags&checker.TypeFlagsEnum != 0:
+		// Computed enum literal types (createComputedEnumType) carry no value.
+		return litDesc("enum:"+oracleEnumName(t), "", t.AsLiteralType().FreshType() == t)
+	case flags&checker.TypeFlagsEnumLiteral != 0:
+		fresh := t.AsLiteralType().FreshType() == t
+		switch v := t.AsLiteralType().Value().(type) {
+		case string:
+			return litDesc("enumlit:"+oracleEnumName(t), fmt.Sprintf("%q", v), fresh)
+		case jsnum.Number:
+			return litDesc("enumlit:"+oracleEnumName(t), numDesc(float64(v)), fresh)
+		}
+		return "enumlit:?"
 	case flags&checker.TypeFlagsStringLiteral != 0:
 		return litDesc("str", fmt.Sprintf("%q", t.AsLiteralType().Value().(string)), t.AsLiteralType().FreshType() == t)
 	case flags&checker.TypeFlagsNumberLiteral != 0:
@@ -186,6 +212,17 @@ func descOracleType(t *checker.Type) string {
 	return fmt.Sprintf("other(flags=%v)", uint32(flags))
 }
 
+func arenaEnumName(ta *TypeArena, t TypeIndex) string {
+	sym := ta.Types[t].Symbol
+	if sym.Sym == 0 {
+		return ""
+	}
+	if parent := ta.ps.parentOf(sym); parent.Sym != 0 {
+		return ta.ps.NameOf(parent) + "." + ta.ps.NameOf(sym)
+	}
+	return ta.ps.NameOf(sym)
+}
+
 func descArenaType(ta *TypeArena, t TypeIndex) string {
 	flags := ta.Flags(t)
 	switch {
@@ -199,14 +236,30 @@ func descArenaType(ta *TypeArena, t TypeIndex) string {
 		if flags&checker.TypeFlagsBoolean != 0 {
 			b = ":boolean"
 		}
+		if flags&checker.TypeFlagsEnumLiteral != 0 {
+			b += ":enum(" + arenaEnumName(ta, t) + ")"
+		}
 		return "union" + b + "{" + strings.Join(members, ",") + "}"
 	case ta.Types[t].Kind == typeKindLiteral:
 		lit := ta.Literal(t)
 		fresh := ta.isFresh(t)
+		if flags&checker.TypeFlagsEnum != 0 {
+			return litDesc("enum:"+arenaEnumName(ta, t), "", fresh)
+		}
+		enumTag := ""
+		if flags&checker.TypeFlagsEnumLiteral != 0 {
+			enumTag = "enumlit:" + arenaEnumName(ta, t)
+		}
 		switch lit.Kind {
 		case litString:
+			if enumTag != "" {
+				return litDesc(enumTag, fmt.Sprintf("%q", ta.ps.GString(lit.Str)), fresh)
+			}
 			return litDesc("str", fmt.Sprintf("%q", ta.ps.GString(lit.Str)), fresh)
 		case litNumber:
+			if enumTag != "" {
+				return litDesc(enumTag, numDesc(math.Float64frombits(lit.NumBits)), fresh)
+			}
 			return litDesc("num", numDesc(math.Float64frombits(lit.NumBits)), fresh)
 		case litBoolean:
 			return litDesc("bool", fmt.Sprint(lit.BoolVal), fresh)

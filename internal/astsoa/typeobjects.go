@@ -175,7 +175,23 @@ func (tr *TypeResolver) declaredMembersOf(t TypeIndex) (props []SymbolRef, callS
 		if flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod) != 0 {
 			callSigs = tr.signaturesOfSymbol(sym)
 		}
-		return props, callSigs, nil, nil
+		if flags&ast.SymbolFlagsEnum != 0 {
+			// resolveAnonymousTypeMembers' enum arm: numeric enums get the
+			// readonly [number]: string reverse-mapping index info.
+			numeric := tr.ta.Flags(tr.declaredTypeOfEnum(sym))&checker.TypeFlagsEnum != 0
+			for _, p := range props {
+				if numeric {
+					break
+				}
+				if pt := tr.TypeOfMember(p); tr.ta.Flags(pt)&checker.TypeFlagsNumberLike != 0 {
+					numeric = true
+				}
+			}
+			if numeric {
+				indexInfos = append(indexInfos, IndexInfoSoa{Key: tr.ta.NumberType, Value: tr.ta.StringType, IsReadonly: true})
+			}
+		}
+		return props, callSigs, nil, indexInfos
 	}
 	members := tr.ps.membersOf(sym)
 	tr.handleEntries(members, func(g GStrIndex, ref SymbolRef) {
@@ -617,6 +633,14 @@ func (tr *TypeResolver) typeOfMemberWorker(sym SymbolRef) TypeIndex {
 		return tr.InstantiateType(tr.typeOfTargetSymbol(info.target), info.mapper)
 	}
 	flags := tr.ps.FlagsOf(sym)
+	if flags&ast.SymbolFlagsEnumMember != 0 {
+		// getTypeOfEnumMember.
+		return tr.declaredTypeOfEnumMember(sym)
+	}
+	if flags&ast.SymbolFlagsClass == 0 && flags&ast.SymbolFlagsEnum != 0 {
+		// getTypeOfFuncClassEnumModule's anonymous-object arm (enum objects).
+		return tr.typeOfFuncModule(sym)
+	}
 	if flags&(ast.SymbolFlagsVariable|ast.SymbolFlagsProperty) == 0 &&
 		flags&(ast.SymbolFlagsClass|ast.SymbolFlagsEnum) == 0 &&
 		flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsValueModule) != 0 {

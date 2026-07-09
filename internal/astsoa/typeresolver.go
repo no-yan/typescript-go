@@ -48,6 +48,11 @@ type TypeResolver struct {
 	tpDefaults     map[TypeIndex]TypeIndex // type parameter defaults (resolvedDefault)
 	instDepth      int
 
+	// Enum state (enum slice): member values by member declaration, computed
+	// once per enum declaration (checker's enumMemberLinks/NodeCheckFlags).
+	enumValues     map[NodeRef]evalValue
+	enumValuesDone map[NodeRef]bool
+
 	strictNullChecks bool
 }
 
@@ -75,9 +80,12 @@ func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeRes
 		lateBound:        make(map[NodeRef]SymbolRef),
 		lateByName:       make(map[lateKey]SymbolRef),
 		tpDefaults:       make(map[TypeIndex]TypeIndex),
+		enumValues:       make(map[NodeRef]evalValue),
+		enumValuesDone:   make(map[NodeRef]bool),
 		strictNullChecks: options.GetStrictOptionValue(options.StrictNullChecks),
 	}
 	ps.LocalResolver = tr.resolver // export-specifier targets (alias.go)
+	ta.enumBase = tr.declaredTypeOfEnum
 	return tr
 }
 
@@ -138,7 +146,14 @@ func (tr *TypeResolver) typeFromTypeNodeWorker(nr NodeRef) TypeIndex {
 		if op.Operator == ast.KindUniqueKeyword && a.Kind(op.Type) == ast.KindSymbolKeyword {
 			return tr.esSymbolLikeTypeForNode(NodeRef{Arena: nr.Arena, Node: a.Parent(nr.Node)})
 		}
+		if op.Operator == ast.KindReadonlyKeyword && a.Kind(op.Type) == ast.KindArrayType {
+			// getTypeFromTypeNode delegates to the operand; the readonly
+			// operator selects globalReadonlyArrayType inside the array arm.
+			return tr.typeFromArrayTypeNode(NodeRef{Arena: nr.Arena, Node: op.Type}, true)
+		}
 		return ta.Unsupported("typenode:" + a.Kind(nr.Node).String())
+	case ast.KindArrayType:
+		return tr.typeFromArrayTypeNode(nr, false)
 	case ast.KindLiteralType:
 		lit := a.AsLiteralTypeNode(nr.Node).Literal
 		if a.Kind(lit) == ast.KindNullKeyword {
@@ -222,23 +237,12 @@ func (tr *TypeResolver) argNodeRefs(aid ArenaId, args ListIndex) []NodeRef {
 func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 	a := tr.fileArena(nr.Arena)
 	ref := a.AsTypeReferenceNode(nr.Node)
-	if a.Kind(ref.TypeName) != ast.KindIdentifier {
-		return tr.ta.Unsupported("qualified-name")
-	}
-	name := a.AsIdentifier(ref.TypeName).Text
-	sym := tr.resolver(nr.Arena).ResolveRef(ref.TypeName, name, ast.SymbolFlagsType)
+	// resolveTypeReferenceName: resolveEntityName with the Type meaning
+	// (identifiers and qualified names both; the alias-chain tail lives in
+	// resolveEntityNameRef).
+	sym := tr.resolveEntityNameRef(NodeRef{Arena: nr.Arena, Node: ref.TypeName}, ast.SymbolFlagsType)
 	if sym.Sym == 0 {
 		return tr.ta.Unsupported("unresolved-ref")
-	}
-	sym = tr.ps.getMerged(sym)
-	// resolveEntityName's tail: we know a symbol with the requested meaning
-	// exists along the alias chain, so resolve until we find it.
-	for tr.ps.FlagsOf(sym)&ast.SymbolFlagsType == 0 && tr.ps.FlagsOf(sym)&ast.SymbolFlagsAlias != 0 {
-		next := tr.ps.ResolveAlias(sym)
-		if next.Sym == 0 {
-			return tr.ta.Unsupported("alias-unresolved")
-		}
-		sym = tr.ps.getMerged(next)
 	}
 	return tr.referencedType(sym, nr, tr.argNodeRefs(nr.Arena, ref.TypeArguments))
 }
@@ -264,6 +268,13 @@ func (tr *TypeResolver) referencedType(sym SymbolRef, nr NodeRef, argNodes []Nod
 		}
 		// tryGetDeclaredTypeOfSymbol + getRegularTypeOfLiteralType.
 		return tr.ta.GetRegularTypeOfLiteralType(tr.DeclaredTypeOfTypeParameter(sym))
+	case flags&ast.SymbolFlagsEnum != 0:
+		// The "named type that cannot be generic" arm: declared type,
+		// regularized (checkNoTypeArguments diagnoses; args still resolve to
+		// the enum in the oracle, so extra args do not change the type).
+		return tr.ta.GetRegularTypeOfLiteralType(tr.declaredTypeOfEnum(sym))
+	case flags&ast.SymbolFlagsEnumMember != 0:
+		return tr.ta.GetRegularTypeOfLiteralType(tr.declaredTypeOfEnumMember(sym))
 	}
 	return tr.ta.Unsupported("ref-flags:" + fmt.Sprint(uint32(flags)))
 }
@@ -484,11 +495,14 @@ func (tr *TypeResolver) TypeOfSymbol(sym SymbolRef) TypeIndex {
 		// constructor machinery.
 		return tr.ta.Unsupported("symbol:class")
 	case flags&ast.SymbolFlagsEnum != 0:
-		return tr.ta.Unsupported("symbol:enum")
+		// getTypeOfFuncClassEnumModule: enums take the same anonymous object
+		// arm as functions and namespaces (members from exports).
+		return tr.typeOfFuncModule(sym)
 	case flags&(ast.SymbolFlagsFunction|ast.SymbolFlagsMethod|ast.SymbolFlagsValueModule) != 0:
 		return tr.typeOfFuncModule(sym)
 	case flags&ast.SymbolFlagsEnumMember != 0:
-		return tr.ta.Unsupported("symbol:enum-member")
+		// getTypeOfEnumMember: the member's declared (fresh literal) type.
+		return tr.declaredTypeOfEnumMember(sym)
 	case flags&ast.SymbolFlagsAlias != 0:
 		return tr.typeOfAlias(sym)
 	}

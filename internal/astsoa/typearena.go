@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/jsnum"
 	"github.com/zeebo/xxh3"
@@ -42,6 +43,9 @@ const (
 	litString
 	litBoolean
 	litBigInt
+	// litComputedEnum mirrors checker.createComputedEnumType: a freshable
+	// TypeFlagsEnum literal with no value (non-literal enum members).
+	litComputedEnum
 )
 
 // LiteralTypeSoa mirrors checker.LiteralType without pointers. The value is
@@ -174,6 +178,17 @@ type bigintKey struct {
 	neg    bool
 }
 
+// enumLitKey interns enum literal types per (enum symbol, value), mirroring
+// checker.enumLiteralTypes' EnumLiteralKey. Values are encoded like
+// LiteralTypeSoa: number bits or interned string. All fields are integers —
+// the bucket stays noscan.
+type enumLitKey struct {
+	enumSym SymbolRef
+	isStr   bool
+	bits    uint64
+	str     GStrIndex
+}
+
 // TypeArena holds one check run's types as pointer-free arrays, mirroring
 // the checker's per-Checker type universe (design doc §7 follow-up: the
 // type world was measured at ~2/3 of checked-state scan cost).
@@ -205,6 +220,12 @@ type TypeArena struct {
 	unions     map[uint64][]TypeIndex
 	unsupp     map[GStrIndex]TypeIndex
 	uniqueSyms map[SymbolRef]TypeIndex // `unique symbol` per declaring symbol
+	enumLits   map[enumLitKey]TypeIndex
+	enumNaN    map[SymbolRef]TypeIndex // NaN-valued enum literals per enum symbol
+
+	// enumBase is TypeResolver.declaredTypeOfEnum once attached — the
+	// getBaseTypeOfEnumLikeType arm of literal widening needs the resolver.
+	enumBase func(sym SymbolRef) TypeIndex
 
 	// strictNullChecks mirrors the checker option: outside strict mode,
 	// union construction drops nullable members (checker.addTypeToUnion).
@@ -256,6 +277,8 @@ func NewTypeArena(ps *ProgramSymbols) *TypeArena {
 		unions:         make(map[uint64][]TypeIndex),
 		unsupp:         make(map[GStrIndex]TypeIndex),
 		uniqueSyms:     make(map[SymbolRef]TypeIndex),
+		enumLits:       make(map[enumLitKey]TypeIndex),
+		enumNaN:        make(map[SymbolRef]TypeIndex),
 		refInsts:       make(map[instKey][]TypeIndex),
 		anonInsts:      make(map[instKey][]TypeIndex),
 		instCache:      make(map[instPair]TypeIndex),
@@ -471,6 +494,63 @@ func (ta *TypeArena) GetBigIntLiteralType(value jsnum.PseudoBigInt) TypeIndex {
 	return t
 }
 
+// GetEnumLiteralType mirrors checker.getEnumLiteralType: enum literal types
+// intern per (enum symbol, value); the type's symbol is the member symbol.
+// NaN values intern per enum symbol (checker's enumNaNLiteralTypes), and -0
+// collapses onto +0 exactly like the oracle's any-keyed map (Go interface
+// equality compares -0 == 0).
+func (ta *TypeArena) GetEnumLiteralType(v evalValue, enumSym, memberSym SymbolRef) TypeIndex {
+	var flags checker.TypeFlags
+	key := enumLitKey{enumSym: enumSym}
+	switch v.kind {
+	case evalStr:
+		flags = checker.TypeFlagsEnumLiteral | checker.TypeFlagsStringLiteral
+		key.isStr = true
+		key.str = v.str
+	case evalNum:
+		flags = checker.TypeFlagsEnumLiteral | checker.TypeFlagsNumberLiteral
+		if v.num.IsNaN() {
+			if t, ok := ta.enumNaN[enumSym]; ok {
+				return t
+			}
+			t := ta.newLiteral(flags, LiteralTypeSoa{Kind: litNumber, NumBits: math.Float64bits(float64(v.num))}, 0)
+			ta.Types[t].Symbol = memberSym
+			ta.enumNaN[enumSym] = t
+			return t
+		}
+		if v.num == 0 {
+			v.num = 0 // -0 == +0 under the oracle's map key
+		}
+		key.bits = math.Float64bits(float64(v.num))
+	default:
+		panic("GetEnumLiteralType called without a value")
+	}
+	if t, ok := ta.enumLits[key]; ok {
+		return t
+	}
+	lit := LiteralTypeSoa{Kind: litNumber, NumBits: key.bits}
+	if v.kind == evalStr {
+		lit = LiteralTypeSoa{Kind: litString, Str: v.str}
+	}
+	t := ta.newLiteral(flags, lit, 0)
+	ta.Types[t].Symbol = memberSym
+	ta.enumLits[key] = t
+	return t
+}
+
+// NewComputedEnumType mirrors checker.createComputedEnumType: a fresh/regular
+// pair of valueless TypeFlagsEnum literals owned by the symbol. Returns the
+// regular type.
+func (ta *TypeArena) NewComputedEnumType(sym SymbolRef) TypeIndex {
+	regular := ta.newLiteral(checker.TypeFlagsEnum, LiteralTypeSoa{Kind: litComputedEnum}, 0)
+	fresh := ta.newLiteral(checker.TypeFlagsEnum, LiteralTypeSoa{Kind: litComputedEnum}, regular)
+	ta.pLiteral[ta.Types[regular].Payload].Fresh = fresh
+	ta.pLiteral[ta.Types[fresh].Payload].Fresh = fresh
+	ta.Types[regular].Symbol = sym
+	ta.Types[fresh].Symbol = sym
+	return regular
+}
+
 // GetFreshTypeOfLiteralType mirrors checker.getFreshTypeOfLiteralType.
 func (ta *TypeArena) GetFreshTypeOfLiteralType(t TypeIndex) TypeIndex {
 	if ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 {
@@ -513,11 +593,25 @@ func (ta *TypeArena) isFresh(t TypeIndex) bool {
 	return ta.Types[t].Flags&checker.TypeFlagsFreshable != 0 && ta.pLiteral[ta.Types[t].Payload].Fresh == t
 }
 
-// GetWidenedLiteralType mirrors checker.getWidenedLiteralType for the slice
-// scope (no enum literals).
+// baseTypeOfEnumLikeType mirrors checker.getBaseTypeOfEnumLikeType: the
+// declared type of the owning enum for member-owned enum-like types.
+func (ta *TypeArena) baseTypeOfEnumLikeType(t TypeIndex) TypeIndex {
+	sym := ta.Types[t].Symbol
+	if ta.Types[t].Flags&checker.TypeFlagsEnumLike != 0 && sym.Sym != 0 &&
+		ta.ps.FlagsOf(sym)&ast.SymbolFlagsEnumMember != 0 && ta.enumBase != nil {
+		if parent := ta.ps.parentOf(sym); parent.Sym != 0 {
+			return ta.enumBase(ta.ps.getMerged(parent))
+		}
+	}
+	return t
+}
+
+// GetWidenedLiteralType mirrors checker.getWidenedLiteralType.
 func (ta *TypeArena) GetWidenedLiteralType(t TypeIndex) TypeIndex {
 	flags := ta.Types[t].Flags
 	switch {
+	case flags&checker.TypeFlagsEnumLike != 0 && ta.isFresh(t):
+		return ta.baseTypeOfEnumLikeType(t)
 	case flags&checker.TypeFlagsStringLiteral != 0 && ta.isFresh(t):
 		return ta.StringType
 	case flags&checker.TypeFlagsNumberLiteral != 0 && ta.isFresh(t):
@@ -544,6 +638,18 @@ func (ta *TypeArena) GetWidenedLiteralType(t TypeIndex) TypeIndex {
 // any/unknown collapse, literal-redundancy removal, fresh-vs-regular
 // reduction, and the boolean pair flag.
 func (ta *TypeArena) GetUnionType(types []TypeIndex) TypeIndex {
+	return ta.getUnionTypeEx(types, SymbolRef{})
+}
+
+// GetEnumUnionType builds an enum's declared union (getDeclaredTypeOfEnum's
+// getUnionTypeEx call with the enum symbol as alias): the alias participates
+// in interning — `E.A | E.B` and a plain `0 | 1` stay distinct types — and
+// the created union carries TypeFlagsEnumLiteral plus the enum symbol.
+func (ta *TypeArena) GetEnumUnionType(types []TypeIndex, enumSym SymbolRef) TypeIndex {
+	return ta.getUnionTypeEx(types, enumSym)
+}
+
+func (ta *TypeArena) getUnionTypeEx(types []TypeIndex, alias SymbolRef) TypeIndex {
 	if len(types) == 0 {
 		return ta.NeverType
 	}
@@ -580,14 +686,20 @@ func (ta *TypeArena) GetUnionType(types []TypeIndex) TypeIndex {
 		return set[0]
 	}
 
-	// Intern on the normalized member list.
+	// Intern on the normalized member list (plus the alias symbol — the
+	// checker's union id includes getAliasId, keeping enum unions distinct
+	// from structurally identical plain unions).
 	var keyBytes []byte
 	for _, t := range set {
 		keyBytes = binary.LittleEndian.AppendUint32(keyBytes, uint32(t))
 	}
+	if alias.Sym != 0 {
+		keyBytes = binary.LittleEndian.AppendUint32(keyBytes, uint32(alias.Arena))
+		keyBytes = binary.LittleEndian.AppendUint32(keyBytes, uint32(alias.Sym))
+	}
 	key := xxh3.Hash(keyBytes)
 	for _, cand := range ta.unions[key] {
-		if slicesEqual(ta.UnionMembers(cand), set) {
+		if slicesEqual(ta.UnionMembers(cand), set) && ta.Types[cand].Symbol == alias {
 			return cand
 		}
 	}
@@ -600,11 +712,16 @@ func (ta *TypeArena) GetUnionType(types []TypeIndex) TypeIndex {
 	if len(set) == 2 && ta.Types[set[0]].Flags&checker.TypeFlagsBooleanLiteral != 0 && ta.Types[set[1]].Flags&checker.TypeFlagsBooleanLiteral != 0 {
 		flags |= checker.TypeFlagsBoolean
 	}
+	if alias.Sym != 0 {
+		// getDeclaredTypeOfEnum's post-union fixup.
+		flags |= checker.TypeFlagsEnumLiteral
+	}
 	start := uint32(len(ta.TypeLists))
 	ta.TypeLists = append(ta.TypeLists, set...)
 	p := uint32(len(ta.pUnion))
 	ta.pUnion = append(ta.pUnion, UnionTypeSoa{Start: start, Count: uint32(len(set))})
 	u := ta.newType(flags, objectFlags, typeKindUnion, p)
+	ta.Types[u].Symbol = alias
 	ta.unions[key] = append(ta.unions[key], u)
 	return u
 }
