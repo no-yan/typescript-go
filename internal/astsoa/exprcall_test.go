@@ -141,6 +141,73 @@ export {};
 		},
 	},
 	{
+		name:   "call-infer",
+		config: `"target": "es5", "lib": ["es5"]`,
+		files: map[string]string{
+			"main.ts": `declare function id<T>(x: T): T;
+declare const s: string;
+declare const n: number;
+const i1 = id(s);
+const i2 = id("a");
+const i3 = id(42);
+declare function tag<T>(x: T): T[];
+const i4 = tag("a");
+const i5 = tag(n);
+declare function max2<T>(a: T, b: T): T;
+const i6 = max2(1, 2);
+const i7 = max2(s, s);
+declare function orDefault<T>(x: T | undefined, d: T): T;
+declare const maybe: string | undefined;
+const i8 = orDefault(maybe, "z");
+declare function first<T>(xs: T[]): T;
+declare const nums: number[];
+const i9 = first(nums);
+interface Box<T> { v: T }
+declare function unbox<T>(b: Box<T>): T;
+declare const bs: Box<string>;
+const i10 = unbox(bs);
+interface Fn<T> { f: (x: T) => void }
+declare function drain<T>(g: Fn<T>): T;
+declare const fnum: Fn<number>;
+const i11 = drain(fnum);
+declare function getV<T>(o: { v: T }): T;
+declare const ov: { v: boolean };
+const i12 = getV(ov);
+declare function call1<T>(f: () => T): T;
+declare const gnum: () => number;
+const i13 = call1(gnum);
+declare function wrap<T, U = T[]>(x: T): U;
+const i14 = wrap(s);
+enum E { A, B }
+declare function takeE<T>(e: T): T[];
+const i15 = takeE(E.A);
+declare function pick<T>(a: T, b: T): T;
+declare const sOrN: string | number;
+const i16 = pick(sOrN, s);
+declare function over<T>(x: T[]): 1;
+declare function over<T>(x: T): 2;
+const i17 = over(nums);
+const i18 = over(s);
+interface Sink<T> { f: (x: T) => void }
+declare function inSink<T>(a: Sink<T>, b: Sink<T>): T;
+declare const sinkN: Sink<number>;
+declare const sink1: Sink<1>;
+const i19 = inSink(sinkN, sink1);
+declare function pref<T>(a: T | number, b: T): T;
+const i20 = pref(42, "x");
+declare function both2<T>(a: (x: T) => void, b: (x: T) => void): T;
+declare const cbN: (x: number) => void;
+declare const cb1: (x: 1) => void;
+const i21 = both2(cbN, cb1);
+interface GFn { <T>(x: T): T }
+declare function take(f: GFn): "g";
+declare const idf: <U>(u: U) => U;
+const i22 = take(idf);
+export {};
+`,
+		},
+	},
+	{
 		name:   "call-lib",
 		config: `"target": "es5", "lib": ["es5"]`,
 		files: map[string]string{

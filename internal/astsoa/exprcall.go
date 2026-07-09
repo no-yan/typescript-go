@@ -168,15 +168,16 @@ func (ec *ExprChecker) resolveSignatureWorker(nr NodeRef) (callResolution, bool)
 
 	// chooseOverload: subtype pass first when multiple candidates, then the
 	// assignable pass (checker.resolveCall).
+	ec.lastInferBail = ""
 	if len(candidates) > 1 {
 		if sig, okc, sup := ec.chooseOverload(nr, candidates, args, typeArgNodes, RelationSubtype); sup {
-			return unsupportedCall("")
+			return unsupportedCall(ec.lastInferBail)
 		} else if okc {
 			return callResolution{sig: sig}, true
 		}
 	}
 	if sig, okc, sup := ec.chooseOverload(nr, candidates, args, typeArgNodes, RelationAssignable); sup {
-		return unsupportedCall("")
+		return unsupportedCall(ec.lastInferBail)
 	} else if okc {
 		return callResolution{sig: sig}, true
 	}
@@ -253,28 +254,37 @@ func (ec *ExprChecker) chooseOverload(nr NodeRef, candidates []SigIndex, args []
 		}
 		checkCandidate := candidate
 		if len(ec.tr.signatureTypeParams(candidate)) != 0 {
-			if len(typeArgNodes) == 0 {
-				// A generic candidate with correct arity needs type argument
-				// inference to accept or reject — the verdict is out of scope.
-				return 0, false, true
-			}
-			typeArgTypes, okArgs, sup := ec.checkTypeArguments(candidate, nr.Arena, typeArgNodes)
-			if sup {
-				return 0, false, true
-			}
-			if !okArgs {
-				// candidateForTypeArgumentError: constraint violation.
-				continue
+			var typeArgTypes []TypeIndex
+			if len(typeArgNodes) != 0 {
+				var okArgs, sup bool
+				typeArgTypes, okArgs, sup = ec.checkTypeArguments(candidate, nr.Arena, typeArgNodes)
+				if sup {
+					return 0, false, true
+				}
+				if !okArgs {
+					// candidateForTypeArgumentError: constraint violation.
+					continue
+				}
+			} else {
+				var reason string
+				typeArgTypes, reason = ec.inferTypeArgumentsForCall(nr, candidate, args)
+				if reason != "" {
+					// An unported inference arm was reached.
+					ec.lastInferBail = reason
+					return 0, false, true
+				}
 			}
 			checkCandidate = ec.tr.instantiateSignatureWithTypeArgs(candidate, typeArgTypes)
 			// A generic non-array rest type may change arity under
 			// instantiation; such rest types are unported shapes.
 			if sup := ec.hasNonArrayRestType(candidate); sup {
+				println("DBG sup from nonArrayRest") // DBG
 				return 0, false, true
 			}
 		}
 		applicable, sup := ec.isSignatureApplicable(nr, args, checkCandidate, kind)
 		if sup {
+			println("DBG sup from isSignatureApplicable") // DBG
 			return 0, false, true
 		}
 		if applicable {

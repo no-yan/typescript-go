@@ -61,6 +61,12 @@ type ExprChecker struct {
 
 	// Call resolution cache (signatureLinks.resolvedSignature).
 	resolvedSigs map[NodeRef]callResolution
+
+	// Variance measurement state (getVariances marker types).
+	markerSuper, markerSub, markerOther TypeIndex
+	varianceCache                       map[TypeIndex][]checker.VarianceFlags
+	lastInferBail                       string // unported-arm tag for skip reporting
+	canonicalSigs                       map[SigIndex]SigIndex
 }
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {

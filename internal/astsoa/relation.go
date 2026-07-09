@@ -12,6 +12,8 @@ package astsoa
 //     Relater unsupported instead of guessing; lockstep counts them as skips.
 
 import (
+	"slices"
+
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/checker"
 	"github.com/microsoft/typescript-go/internal/jsnum"
@@ -847,6 +849,24 @@ func (r *Relater) propertiesRelatedTo(source, target TypeIndex, excludedProperti
 		return r.fail()
 	}
 	_ = sourceProps
+	// Phase 1 — getUnmatchedProperty: the checker rejects on any unmatched
+	// required property BEFORE comparing property types, so an unmatched
+	// property short-circuits ahead of deep (possibly unported) comparisons
+	// regardless of property iteration order.
+	for _, targetProp := range targetProps {
+		name := ec.ps.nameOf(targetProp)
+		if excludedProperties[name] {
+			continue
+		}
+		if ec.ps.FlagsOf(targetProp)&ast.SymbolFlagsPrototype != 0 {
+			continue
+		}
+		if r.propertyOfType(source, name).Sym == 0 &&
+			(requireOptionalProperties || ec.ps.FlagsOf(targetProp)&ast.SymbolFlagsOptional == 0) {
+			return checker.TernaryFalse
+		}
+	}
+	// Phase 2 — compare each matched property.
 	for _, targetProp := range targetProps {
 		name := ec.ps.nameOf(targetProp)
 		if excludedProperties[name] {
@@ -857,12 +877,6 @@ func (r *Relater) propertiesRelatedTo(source, target TypeIndex, excludedProperti
 		}
 		sourceProp := r.propertyOfType(source, name)
 		if sourceProp.Sym == 0 {
-			if requireOptionalProperties || ec.ps.FlagsOf(targetProp)&ast.SymbolFlagsOptional == 0 {
-				// Unmatched required property (getUnmatchedProperty): the
-				// checker also lets an applicable index signature stand in
-				// only during index-related checks, not here.
-				return checker.TernaryFalse
-			}
 			continue
 		}
 		if sourceProp != targetProp {
@@ -1221,10 +1235,13 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 	if sourceHasMoreParameters {
 		return checker.TernaryFalse
 	}
-	if len(ec.tr.signatureTypeParams(source)) != 0 {
-		// instantiateSignatureInContextOf needs inference (unported); the
-		// erased paths never reach here.
-		return r.fail()
+	if stps := ec.tr.signatureTypeParams(source); len(stps) != 0 && !slices.Equal(stps, ec.tr.signatureTypeParams(target)) {
+		target = ec.canonicalSignature(target)
+		var oki bool
+		source, oki = ec.instantiateSignatureInContextOf(source, target)
+		if !oki {
+			return r.fail()
+		}
 	}
 	sourceCount := int(ta.Sigs[source].ParamCount)
 	strictVariance := checkMode&checker.SignatureCheckModeCallback == 0 && ec.tr.options.GetStrictOptionValue(ec.tr.options.StrictFunctionTypes) && !r.isMethodLikeDecl(target)
