@@ -17,8 +17,9 @@ import (
 //     with a nil nameNotFoundMessage the oracle's return value is unaffected
 //     by them, so lockstep on return values is exact.
 //   - The alias-target fallback in checker.getSymbol (returning an alias
-//     whose *target's* flags match the meaning) is not ported: it requires
-//     alias resolution. Lockstep counts these separately.
+//     whose *target's* flags match the meaning) is ported when a
+//     ProgramSymbols is attached (see alias.go); single-file resolvers
+//     still skip it.
 //   - The JS require-call fallback (RequireSymbol) is not ported.
 type NameResolver struct {
 	b       *Binder // predicate/helper reuse; no bind state is touched
@@ -323,13 +324,18 @@ func (r *NameResolver) refValueDecl(ref SymbolRef) NodeIndex {
 	return 0
 }
 
-// lookup ports checker.getSymbol over a per-file table: merged redirect plus
-// the flags check. The alias-target fallback is out of scope (see header).
+// lookup ports checker.getSymbol over a per-file table: merged redirect, the
+// flags check, and the alias-target fallback (match an alias whose target
+// carries the requested meaning; see alias.go).
 func (r *NameResolver) lookup(symbols TableIndex, name StrIndex, meaning ast.SymbolFlags) SymbolRef {
 	if meaning != 0 {
 		if symbol := r.b.sa.Table(symbols)[name]; symbol != 0 {
 			ref := r.redirect(SymbolRef{r.aid, symbol})
 			if r.refFlags(ref)&meaning != 0 {
+				return ref
+			}
+			if r.ps != nil && r.refFlags(ref)&ast.SymbolFlagsAlias != 0 &&
+				r.ps.SymbolFlagsWithAliases(ref)&meaning != 0 {
 				return ref
 			}
 		}
@@ -343,8 +349,13 @@ func (r *NameResolver) lookupGlobals(name StrIndex, meaning ast.SymbolFlags) Sym
 	}
 	gname := r.ps.GStr(r.aid, name)
 	ref := r.ps.getMerged(r.ps.table(r.ps.Globals)[gname])
-	if ref.Sym != 0 && r.ps.FlagsOf(ref)&meaning != 0 {
-		return ref
+	if ref.Sym != 0 {
+		if r.ps.FlagsOf(ref)&meaning != 0 {
+			return ref
+		}
+		if r.ps.FlagsOf(ref)&ast.SymbolFlagsAlias != 0 && r.ps.SymbolFlagsWithAliases(ref)&meaning != 0 {
+			return ref
+		}
 	}
 	return SymbolRef{}
 }

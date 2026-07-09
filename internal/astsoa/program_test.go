@@ -147,7 +147,23 @@ func buildArenaProgram(t *testing.T, p *compiler.Program) (*ProgramSymbols, []ma
 		files = append(files, &BoundFile{Arena: a, Syms: sa, Opts: opts})
 		idxMaps = append(idxMaps, buildIndexMap(a, f.AsNode()))
 	}
-	return BuildProgramSymbols(files), idxMaps
+	ps := BuildProgramSymbols(files)
+	// Record the compiler's module resolution (input data, not checker
+	// logic): specifier text → target arena, per importing file.
+	arenaByPath := make(map[string]ArenaId, len(sourceFiles))
+	for i, f := range sourceFiles {
+		arenaByPath[f.FileName()] = ArenaId(i + 1)
+	}
+	for i, f := range sourceFiles {
+		for _, spec := range f.Imports() {
+			if resolved := p.GetResolvedModuleFromModuleSpecifier(f, spec); resolved != nil && resolved.IsResolved() {
+				if to, ok := arenaByPath[resolved.ResolvedFileName]; ok {
+					ps.SetModuleTarget(ArenaId(i+1), spec.Text(), to)
+				}
+			}
+		}
+	}
+	return ps, idxMaps
 }
 
 // mapOracleDecl converts an oracle declaration node to a NodeRef.

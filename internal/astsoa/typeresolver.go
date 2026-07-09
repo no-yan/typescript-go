@@ -51,7 +51,7 @@ type TypeResolver struct {
 func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeResolver {
 	ta := NewTypeArena(ps)
 	ta.strictNullChecks = options.GetStrictOptionValue(options.StrictNullChecks)
-	return &TypeResolver{
+	tr := &TypeResolver{
 		ps:               ps,
 		ta:               ta,
 		options:          options,
@@ -71,6 +71,8 @@ func NewTypeResolver(ps *ProgramSymbols, options *core.CompilerOptions) *TypeRes
 		resolvingBases:   make(map[TypeIndex]bool),
 		strictNullChecks: options.GetStrictOptionValue(options.StrictNullChecks),
 	}
+	ps.LocalResolver = tr.resolver // export-specifier targets (alias.go)
+	return tr
 }
 
 func (tr *TypeResolver) Arena() *TypeArena { return tr.ta }
@@ -217,6 +219,15 @@ func (tr *TypeResolver) typeFromTypeReference(nr NodeRef) TypeIndex {
 		return tr.ta.Unsupported("unresolved-ref")
 	}
 	sym = tr.ps.getMerged(sym)
+	// resolveEntityName's tail: we know a symbol with the requested meaning
+	// exists along the alias chain, so resolve until we find it.
+	for tr.ps.FlagsOf(sym)&ast.SymbolFlagsType == 0 && tr.ps.FlagsOf(sym)&ast.SymbolFlagsAlias != 0 {
+		next := tr.ps.ResolveAlias(sym)
+		if next.Sym == 0 {
+			return tr.ta.Unsupported("alias-unresolved")
+		}
+		sym = tr.ps.getMerged(next)
+	}
 	return tr.referencedType(sym, nr, tr.argNodeRefs(nr.Arena, ref.TypeArguments))
 }
 
@@ -415,9 +426,23 @@ func (tr *TypeResolver) TypeOfSymbol(sym SymbolRef) TypeIndex {
 	case flags&ast.SymbolFlagsEnumMember != 0:
 		return tr.ta.Unsupported("symbol:enum-member")
 	case flags&ast.SymbolFlagsAlias != 0:
-		return tr.ta.Unsupported("symbol:alias")
+		return tr.typeOfAlias(sym)
 	}
 	return tr.ta.Unsupported("symbol:flags")
+}
+
+// typeOfAlias mirrors checker.getTypeOfAlias: the type of the alias target
+// when it carries a value meaning, errorType otherwise (declared here).
+func (tr *TypeResolver) typeOfAlias(sym SymbolRef) TypeIndex {
+	target := tr.ps.ResolveAlias(sym)
+	if target.Sym == 0 {
+		return tr.ta.Unsupported("alias-unresolved")
+	}
+	target = tr.ps.getMerged(target)
+	if tr.ps.SymbolFlagsWithAliases(target)&ast.SymbolFlagsValue == 0 {
+		return tr.ta.Unsupported("alias-no-value") // oracle: errorType
+	}
+	return tr.TypeOfSymbol(target)
 }
 
 // typeOfFuncModule mirrors getTypeOfFuncClassEnumModuleWorker's non-class

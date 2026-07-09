@@ -83,6 +83,17 @@ type ProgramSymbols struct {
 	Merged     map[SymbolRef]SymbolRef // source → merge target (single hop)
 	GlobalThis SymbolRef
 	Undefined  SymbolRef
+
+	// Module graph input (compiler-resolved, not checker logic): importing
+	// arena → module specifier text → target arena. See alias.go.
+	Modules map[ArenaId]map[GStrIndex]ArenaId
+	// LocalResolver lets alias resolution look up local export-specifier
+	// targets; wired by NewTypeResolver.
+	LocalResolver func(aid ArenaId) *NameResolver
+
+	aliasTargets   map[SymbolRef]SymbolRef
+	aliasResolving map[SymbolRef]bool
+	moduleExports  map[SymbolRef]PTableIndex
 }
 
 // tableHandle designates either a per-file symbol table or a program table.
@@ -109,6 +120,11 @@ func BuildProgramSymbols(files []*BoundFile) *ProgramSymbols {
 		PDecls:   make([]pdeclLink, 1),
 		PTables:  make([]map[GStrIndex]SymbolRef, 1),
 		Merged:   make(map[SymbolRef]SymbolRef),
+
+		Modules:        make(map[ArenaId]map[GStrIndex]ArenaId),
+		aliasTargets:   make(map[SymbolRef]SymbolRef),
+		aliasResolving: make(map[SymbolRef]bool),
+		moduleExports:  make(map[SymbolRef]PTableIndex),
 	}
 	ps.strMap = make([][]GStrIndex, len(ps.Files))
 	for aid := 1; aid < len(ps.Files); aid++ {

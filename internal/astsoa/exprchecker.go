@@ -217,9 +217,6 @@ func (ec *ExprChecker) checkIdentifier(nr NodeRef) TypeIndex {
 		// checker preassigns undefinedSymbol's type at initialization.
 		return ta.UndefinedType
 	}
-	if ec.ps.FlagsOf(localOrExport)&ast.SymbolFlagsAlias != 0 {
-		return ta.Unsupported("expr:alias-ref")
-	}
 	t := ec.tr.TypeOfSymbol(localOrExport)
 	if _, bad := ta.IsUnsupported(t); bad {
 		return t
@@ -241,9 +238,6 @@ func (ec *ExprChecker) declaredTypeOfIdentifier(nr NodeRef) TypeIndex {
 	localOrExport := ec.getExportSymbolOfValueSymbolIfExported(sym)
 	if localOrExport == ec.ps.Undefined {
 		return ta.UndefinedType
-	}
-	if ec.ps.FlagsOf(localOrExport)&ast.SymbolFlagsAlias != 0 {
-		return ta.Unsupported("expr:alias-ref")
 	}
 	return ec.tr.TypeOfSymbol(localOrExport)
 }
