@@ -52,6 +52,12 @@ type ExprChecker struct {
 	// Distinct never twins (identity matters to the flow algorithm).
 	silentNeverType      TypeIndex
 	unreachableNeverType TypeIndex
+
+	// Relation state (relation.go): per-kind result caches, the enum
+	// compatibility cache, and erased-signature memo.
+	relCaches    [relationKindCount]map[relKey]uint8
+	enumRelCache map[[2]SymbolRef]bool
+	erasedSigs   map[SigIndex]SigIndex
 }
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {
@@ -67,6 +73,8 @@ func NewExprChecker(tr *TypeResolver) *ExprChecker {
 		switchTypes:          map[NodeRef][]TypeIndex{},
 		switchWitnesses:      map[NodeRef][]string{},
 		exhaustiveStates:     map[NodeRef]exhaustiveState{},
+		enumRelCache:         map[[2]SymbolRef]bool{},
+		erasedSigs:           map[SigIndex]SigIndex{},
 		silentNeverType:      ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 		unreachableNeverType: ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 	}

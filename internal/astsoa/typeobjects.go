@@ -34,9 +34,12 @@ func (tr *TypeResolver) DeclaredTypeOfInterface(sym SymbolRef) TypeIndex {
 // here makes self-references through aliases terminate.
 func (tr *TypeResolver) typeOfObjectNode(nr NodeRef) TypeIndex {
 	sym := tr.nodeSymbol(nr)
-	if sym.Sym == 0 || tr.membersEmpty(sym) && !tr.isAliasedTypeNode(nr) {
+	if sym.Sym == 0 {
 		return tr.emptyTypeLiteral()
 	}
+	// Unlike emptyTypeLiteral (the checker's symbol-less emptyObjectType),
+	// even an empty `{}` literal keeps its TypeLiteral symbol — relation's
+	// isObjectTypeWithInferableIndex depends on it.
 	t := tr.ta.NewObjectType(checker.ObjectFlagsAnonymous, sym)
 	tr.typeNodes[nr] = t // pre-cache: members may refer back through an alias
 	return t
@@ -50,21 +53,6 @@ func (tr *TypeResolver) emptyTypeLiteral() TypeIndex {
 	return tr.emptyObject
 }
 
-// isAliasedTypeNode mirrors getAliasSymbolForTypeNode's host walk.
-func (tr *TypeResolver) isAliasedTypeNode(nr NodeRef) bool {
-	a := tr.fileArena(nr.Arena)
-	host := a.Parent(nr.Node)
-	for host != 0 && (a.Kind(host) == ast.KindParenthesizedType ||
-		a.Kind(host) == ast.KindTypeOperator && a.AsTypeOperatorNode(host).Operator == ast.KindReadonlyKeyword) {
-		host = a.Parent(host)
-	}
-	if host == 0 {
-		return false
-	}
-	k := a.Kind(host)
-	return k == ast.KindTypeAliasDeclaration || k == ast.KindJSTypeAliasDeclaration
-}
-
 func (tr *TypeResolver) nodeSymbol(nr NodeRef) SymbolRef {
 	bf := tr.ps.Files[nr.Arena]
 	s := bf.Syms.NodeSymbols[nr.Node]
@@ -74,16 +62,6 @@ func (tr *TypeResolver) nodeSymbol(nr NodeRef) SymbolRef {
 	return tr.ps.getMerged(SymbolRef{Arena: nr.Arena, Sym: s})
 }
 
-func (tr *TypeResolver) membersEmpty(sym SymbolRef) bool {
-	n := 0
-	tr.handleEntries(tr.ps.membersOf(sym), func(GStrIndex, SymbolRef) { n++ })
-	// The checker tests getMembersOfSymbol, which includes late-bound
-	// members ([Symbol.X]-only literals are not the empty literal).
-	return n == 0 && len(tr.lateBoundMembers(sym)) == 0
-}
-
-// handleEntries iterates a symbol table handle in name-sorted order (the
-// underlying maps are unordered; sorting keeps arena output deterministic).
 func (tr *TypeResolver) handleEntries(h tableHandle, f func(GStrIndex, SymbolRef)) {
 	if h.isNil() {
 		return
