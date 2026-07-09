@@ -58,6 +58,9 @@ type ExprChecker struct {
 	relCaches    [relationKindCount]map[relKey]uint8
 	enumRelCache map[[2]SymbolRef]bool
 	erasedSigs   map[SigIndex]SigIndex
+
+	// Call resolution cache (signatureLinks.resolvedSignature).
+	resolvedSigs map[NodeRef]callResolution
 }
 
 func NewExprChecker(tr *TypeResolver) *ExprChecker {
@@ -75,6 +78,7 @@ func NewExprChecker(tr *TypeResolver) *ExprChecker {
 		exhaustiveStates:     map[NodeRef]exhaustiveState{},
 		enumRelCache:         map[[2]SymbolRef]bool{},
 		erasedSigs:           map[SigIndex]SigIndex{},
+		resolvedSigs:         map[NodeRef]callResolution{},
 		silentNeverType:      ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 		unreachableNeverType: ta.newIntrinsic(checker.TypeFlagsNever, "never"),
 	}
@@ -153,7 +157,7 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	case ast.KindElementAccessExpression:
 		return ta.Unsupported("expr:element-access")
 	case ast.KindCallExpression, ast.KindNewExpression:
-		return ta.Unsupported("expr:call")
+		return ec.checkCallExpression(nr)
 	case ast.KindTaggedTemplateExpression:
 		return ta.Unsupported("expr:tagged-template")
 	case ast.KindParenthesizedExpression:
@@ -286,8 +290,15 @@ func (ec *ExprChecker) ResolvePropertyAccess(nr NodeRef) (SymbolRef, TypeIndex) 
 	case flags&checker.TypeFlagsUnion != 0:
 		return SymbolRef{}, ta.Unsupported("prop:on-union")
 	case !ta.IsObject(apparent):
-		// Primitives need their global wrapper types (getApparentType).
-		return SymbolRef{}, ta.Unsupported("prop:on-nonobject")
+		// getApparentType: primitives resolve members through their global
+		// wrapper interfaces (String/Number/Boolean/BigInt/Symbol/Object).
+		apparent = ec.apparentTypeOf(apparent)
+		if _, bad := ta.IsUnsupported(apparent); bad {
+			return SymbolRef{}, apparent
+		}
+		if !ta.IsObject(apparent) {
+			return SymbolRef{}, ta.Unsupported("prop:on-nonobject")
+		}
 	}
 	ec.tr.ResolveMembers(apparent)
 	name := ec.ps.GStr(nr.Arena, a.AsIdentifier(pa.Name).Text)

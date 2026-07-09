@@ -1,0 +1,192 @@
+package astsoa
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/microsoft/typescript-go/internal/ast"
+)
+
+// callCases drive the non-generic call slice: overload ordering (specialized
+// signatures first), the subtype-then-assignable overload passes, arity with
+// optional/rest/void parameters, this-parameters, call/construct signatures
+// on interfaces, and untyped (any) calls.
+var callCases = []programCase{
+	{
+		name:   "call-basic",
+		config: `"target": "es5", "lib": ["es5"]`,
+		files: map[string]string{
+			"main.ts": `declare function f(x: number): string;
+declare function g(): number;
+declare function opt(x?: number): boolean;
+declare function rest(...xs: number[]): string;
+declare function both(a: string, b?: number, ...rest: boolean[]): void;
+enum E { A, B }
+declare function takesEnum(e: E): E;
+const r1 = f(1);
+const r2 = g();
+const r3 = opt();
+const r4 = opt(2);
+const r5 = rest();
+const r6 = rest(1, 2, 3);
+both("a");
+both("a", 1, true, false);
+const r7 = takesEnum(E.A);
+declare const anyFn: any;
+const r8 = anyFn(1, "x");
+export {};
+`,
+		},
+	},
+	{
+		name: "call-overloads",
+		files: map[string]string{
+			"main.ts": `declare function pick(x: string): "s";
+declare function pick(x: number): "n";
+declare function pick(x: boolean): "b";
+const o1 = pick("hello");
+const o2 = pick(42);
+const o3 = pick(true);
+declare function lit(x: "a"): 1;
+declare function lit(x: string): 2;
+const o4 = lit("a");
+const o5 = lit("z");
+interface Over {
+	(x: number): string;
+	(x: string): number;
+}
+declare const over: Over;
+const o6 = over(1);
+const o7 = over("x");
+declare function sub(x: { a: number }): 1;
+declare function sub(x: { a: number; b?: string }): 2;
+const o8 = sub({ a: 1 } as { a: number });
+declare function lit2(x: string): 2;
+declare function lit2(x: "a"): 1;
+const o9 = lit2("a");
+const o10 = lit2("z");
+declare function vp(x: void): "v";
+const o11 = vp();
+export {};
+`,
+		},
+	},
+	{
+		name:   "call-members",
+		config: `"target": "es5", "lib": ["es5"]`,
+		files: map[string]string{
+			"main.ts": `interface Calc {
+	add(x: number, y: number): number;
+	name(): string;
+}
+declare const calc: Calc;
+const m1 = calc.add(1, 2);
+const m2 = calc.name();
+interface WithThis {
+	go(this: WithThis, n: number): boolean;
+}
+declare const wt: WithThis;
+const m3 = wt.go(3);
+namespace NS {
+	export function helper(s: string): number { return s.length; }
+	export function noRet(s: string) { return s; }
+}
+const m4 = NS.helper("x");
+interface Ctor { new (x: number): Calc }
+declare const C: Ctor;
+const m5 = new C(1);
+const m6 = m5.add(1, 2);
+enum E { A = 1 }
+declare function overEnum(e: E): "e";
+declare function overEnum(n: number): "n";
+const m7 = overEnum(E.A);
+const m8 = overEnum(5);
+const m9 = overEnum(1);
+export {};
+`,
+		},
+	},
+	{
+		name:   "call-lib",
+		config: `"target": "es5", "lib": ["es5"]`,
+		files: map[string]string{
+			"main.ts": `declare const s: string;
+const c1 = s.charCodeAt(0);
+const c2 = s.indexOf("x");
+const c3 = s.charAt(1).toUpperCase();
+declare const n: number;
+const c4 = n.toFixed(2);
+const c5 = Math.floor(1.5);
+const c6 = Math.max(1, 2, 3);
+const c7 = isNaN(0);
+const c8 = String.fromCharCode(65, 66);
+const c9 = parseInt("42", 10);
+export {};
+`,
+		},
+	},
+}
+
+// callProbeExprKind: everything the enum probes cover plus call/new sites.
+func callProbeExprKind(k ast.Kind) bool {
+	return enumProbeExprKind(k) || k == ast.KindCallExpression || k == ast.KindNewExpression
+}
+
+var allowedCallSkips = []string{
+	"return-inference", // NS.noRet: body inference is out of scope
+	"expr:object-literal",
+}
+
+// TestCallLockstep compares call/new expression types (and every other
+// ported expression kind reached by the probes) against GetTypeAtLocation.
+func TestCallLockstep(t *testing.T) {
+	for _, pc := range callCases {
+		t.Run(pc.name, func(t *testing.T) {
+			p, c, done := buildOracle(t, pc)
+			defer done()
+			ps, idxMaps := buildArenaProgram(t, p)
+			tr := NewTypeResolver(ps, p.Options())
+			ec := NewExprChecker(tr)
+
+			cc := &cmpCtx{t: t, c: c, tr: tr, memo: map[cmpKey]bool{}, skips: map[string]int{}}
+			calls := 0
+			for fi, f := range p.GetSourceFiles() {
+				if f.IsDeclarationFile {
+					continue
+				}
+				aid := ArenaId(fi + 1)
+				idx := idxMaps[aid]
+				for n, i := range idx {
+					if !ast.IsExpressionNode(n) || !callProbeExprKind(n.Kind) {
+						continue
+					}
+					if ast.IsPropertyAccessExpression(n.Parent) && n.Parent.Name() == n {
+						continue
+					}
+					if n.Kind == ast.KindCallExpression || n.Kind == ast.KindNewExpression {
+						calls++
+					}
+					what := fmt.Sprintf("%s: %s at %v", f.FileName(), n.Kind, n.Loc)
+					got := ec.CheckExpression(NodeRef{Arena: aid, Node: i})
+					if _, bad := tr.Arena().IsUnsupported(got); !bad {
+						got = tr.Arena().GetRegularTypeOfLiteralType(got)
+					}
+					cc.compare(what, c.GetTypeAtLocation(n), got)
+				}
+			}
+			if cc.mismatches > 20 {
+				t.Errorf("... and %d more mismatches", cc.mismatches-20)
+			}
+			t.Logf("%s: %d compared (%d call sites), skips: %v", pc.name, cc.compared, calls, cc.skips)
+			if cc.compared == 0 {
+				t.Errorf("no comparisons ran — probe wiring is broken")
+			}
+			for reason, n := range cc.skips {
+				if !slices.Contains(allowedEnumSkips, reason) && !slices.Contains(allowedCallSkips, reason) {
+					t.Errorf("unexpected skip %q ×%d", reason, n)
+				}
+			}
+		})
+	}
+}

@@ -659,20 +659,20 @@ func (r *Relater) structuredTypeRelatedTo(source, target TypeIndex, intersection
 		return checker.TernaryFalse
 	default:
 		sourceIsPrimitive := ta.Flags(source)&checker.TypeFlagsPrimitive != 0
-		source = r.apparentType(source)
+		source = r.ec.apparentTypeOf(source)
 		if _, bad := ta.IsUnsupported(source); bad {
 			return r.fail()
 		}
 		var result checker.Ternary
 		// The same-target reference variance fast path is skipped: variance
 		// is defined to agree with the structural comparison below.
-		if r.isArrayType(target) && r.isReadonlyArrayType(target) && r.everyArrayOrTuple(source) {
+		if r.ec.isArrayType(target) && r.ec.isReadonlyArrayType(target) && r.ec.everyArrayOrTuple(source) {
 			// isArrayType(target) && (isReadonlyArrayType(target) &&
 			// every(source, isArrayOrTupleType) || every(source,
 			// isMutableTupleType)): the arena builds no tuples, so only the
 			// readonly-array-target disjunct can hold. Relate element types.
-			se := r.numberIndexTypeOfArray(source)
-			te := r.numberIndexTypeOfArray(target)
+			se := r.ec.numberIndexTypeOfArray(source)
+			te := r.ec.numberIndexTypeOfArray(target)
 			return r.isRelatedToEx(se, te, recursionBoth, intersectionState)
 		}
 		if ta.Flags(source)&(checker.TypeFlagsObject|checker.TypeFlagsIntersection) != 0 && ta.Flags(target)&checker.TypeFlagsObject != 0 {
@@ -711,8 +711,7 @@ func (r *Relater) structuredTypeRelatedTo(source, target TypeIndex, intersection
 
 // apparentType mirrors checker.getApparentType for the arena's kinds:
 // primitives resolve to their global wrapper interfaces.
-func (r *Relater) apparentType(t TypeIndex) TypeIndex {
-	ec := r.ec
+func (ec *ExprChecker) apparentTypeOf(t TypeIndex) TypeIndex {
 	ta := ec.arena()
 	flags := ta.Flags(t)
 	switch {
@@ -735,62 +734,62 @@ func (r *Relater) apparentType(t TypeIndex) TypeIndex {
 		if constraint == 0 {
 			return ec.tr.emptyTypeLiteral()
 		}
-		return r.apparentType(constraint)
+		return ec.apparentTypeOf(constraint)
 	}
 	return t
 }
 
-func (r *Relater) isArrayType(t TypeIndex) bool {
-	ta := r.ec.arena()
+func (ec *ExprChecker) isArrayType(t TypeIndex) bool {
+	ta := ec.arena()
 	if !ta.IsObject(t) || ta.Types[t].ObjectFlags&checker.ObjectFlagsReference == 0 {
 		return false
 	}
 	target := ta.Object(t).Target
-	return target != 0 && (target == r.globalArrayTarget(false) || target == r.globalArrayTarget(true))
+	return target != 0 && (target == ec.globalArrayTarget(false) || target == ec.globalArrayTarget(true))
 }
 
-func (r *Relater) isReadonlyArrayType(t TypeIndex) bool {
-	ta := r.ec.arena()
+func (ec *ExprChecker) isReadonlyArrayType(t TypeIndex) bool {
+	ta := ec.arena()
 	if !ta.IsObject(t) || ta.Types[t].ObjectFlags&checker.ObjectFlagsReference == 0 {
 		return false
 	}
-	return ta.Object(t).Target == r.globalArrayTarget(true)
+	return ta.Object(t).Target == ec.globalArrayTarget(true)
 }
 
-func (r *Relater) globalArrayTarget(readonly bool) TypeIndex {
+func (ec *ExprChecker) globalArrayTarget(readonly bool) TypeIndex {
 	name := "Array"
 	if readonly {
 		name = "ReadonlyArray"
 	}
-	g := r.ec.tr.globalType(name)
-	if _, bad := r.ec.arena().IsUnsupported(g); bad {
+	g := ec.tr.globalType(name)
+	if _, bad := ec.arena().IsUnsupported(g); bad {
 		return 0
 	}
 	return g
 }
 
-func (r *Relater) everyArrayOrTuple(t TypeIndex) bool {
-	ta := r.ec.arena()
+func (ec *ExprChecker) everyArrayOrTuple(t TypeIndex) bool {
+	ta := ec.arena()
 	if ta.Flags(t)&checker.TypeFlagsUnion != 0 {
 		for _, m := range ta.UnionMembers(t) {
-			if !r.isArrayType(m) {
+			if !ec.isArrayType(m) {
 				return false
 			}
 		}
 		return true
 	}
-	return r.isArrayType(t)
+	return ec.isArrayType(t)
 }
 
 // numberIndexTypeOfArray returns an array reference's element type
 // (getIndexTypeOfType(t, numberType) for the array case).
-func (r *Relater) numberIndexTypeOfArray(t TypeIndex) TypeIndex {
-	ta := r.ec.arena()
+func (ec *ExprChecker) numberIndexTypeOfArray(t TypeIndex) TypeIndex {
+	ta := ec.arena()
 	if ta.Flags(t)&checker.TypeFlagsUnion != 0 {
 		members := ta.UnionMembers(t)
 		elems := make([]TypeIndex, len(members))
 		for i, m := range members {
-			elems[i] = r.numberIndexTypeOfArray(m)
+			elems[i] = ec.numberIndexTypeOfArray(m)
 		}
 		return ta.GetUnionType(elems)
 	}
@@ -1212,9 +1211,9 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 	}
 	targetCount := int(ta.Sigs[target].ParamCount)
 	sourceHasMoreParameters := false
-	if !r.hasRest(target) {
+	if !r.ec.hasRest(target) {
 		if checkMode&checker.SignatureCheckModeStrictArity != 0 {
-			sourceHasMoreParameters = r.hasRest(source) || int(ta.Sigs[source].ParamCount) > targetCount
+			sourceHasMoreParameters = r.ec.hasRest(source) || int(ta.Sigs[source].ParamCount) > targetCount
 		} else {
 			sourceHasMoreParameters = int(ta.Sigs[source].MinArgs) > targetCount
 		}
@@ -1253,8 +1252,8 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 			result &= related
 		}
 	}
-	sourceRest := r.hasRest(source)
-	targetRest := r.hasRest(target)
+	sourceRest := r.ec.hasRest(source)
+	targetRest := r.ec.hasRest(target)
 	paramCount := max(sourceCount, targetCount)
 	if sourceRest || targetRest {
 		paramCount = min(sourceCount, targetCount)
@@ -1264,8 +1263,8 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 		restIndex = paramCount - 1
 	}
 	for i := range paramCount {
-		sourceType, sok := r.typeAtPosition(source, i, i == restIndex)
-		targetType, tok := r.typeAtPosition(target, i, i == restIndex)
+		sourceType, sok := r.ec.typeAtPosition(source, i, i == restIndex)
+		targetType, tok := r.ec.typeAtPosition(target, i, i == restIndex)
 		if !sok || !tok {
 			return r.fail()
 		}
@@ -1339,8 +1338,8 @@ func (r *Relater) compareSignaturesRelated(source, target SigIndex, checkMode ch
 	return result
 }
 
-func (r *Relater) hasRest(s SigIndex) bool {
-	return r.ec.arena().Sigs[s].Flags&checker.SignatureFlagsHasRestParameter != 0
+func (ec *ExprChecker) hasRest(s SigIndex) bool {
+	return ec.arena().Sigs[s].Flags&checker.SignatureFlagsHasRestParameter != 0
 }
 
 func (r *Relater) isMethodLikeDecl(s SigIndex) bool {
@@ -1376,12 +1375,11 @@ func (r *Relater) sigHasPredicate(s SigIndex) bool {
 
 // typeAtPosition mirrors tryGetTypeAtPosition / getRestOrAnyTypeAtPosition.
 // ok=false marks unsupported positions (tuple rests).
-func (r *Relater) typeAtPosition(s SigIndex, i int, atRestIndex bool) (TypeIndex, bool) {
-	ec := r.ec
+func (ec *ExprChecker) typeAtPosition(s SigIndex, i int, atRestIndex bool) (TypeIndex, bool) {
 	ta := ec.arena()
 	sig := ta.Sigs[s]
 	params := ta.SigParams(s)
-	hasRest := r.hasRest(s)
+	hasRest := ec.hasRest(s)
 	fixedCount := int(sig.ParamCount)
 	if hasRest {
 		fixedCount--
@@ -1411,8 +1409,8 @@ func (r *Relater) typeAtPosition(s SigIndex, i int, atRestIndex bool) (TypeIndex
 		if ta.Flags(restType)&checker.TypeFlagsAny != 0 {
 			return ta.AnyType, true
 		}
-		if r.isArrayType(restType) {
-			return r.numberIndexTypeOfArray(restType), true
+		if ec.isArrayType(restType) {
+			return ec.numberIndexTypeOfArray(restType), true
 		}
 		return 0, false
 	}
@@ -1424,7 +1422,7 @@ func (r *Relater) isTopSignature(s SigIndex) bool {
 	ec := r.ec
 	ta := ec.arena()
 	sig := ta.Sigs[s]
-	if len(ec.tr.sigTypeParams(sig.Decl)) != 0 || sig.ParamCount != 1 || !r.hasRest(s) {
+	if len(ec.tr.sigTypeParams(sig.Decl)) != 0 || sig.ParamCount != 1 || !r.ec.hasRest(s) {
 		return false
 	}
 	if sig.ThisParam.Sym != 0 {
@@ -1435,8 +1433,8 @@ func (r *Relater) isTopSignature(s SigIndex) bool {
 	}
 	paramType := ec.tr.TypeOfParameter(ta.SigParams(s)[0])
 	restType := paramType
-	if r.isArrayType(paramType) {
-		restType = r.numberIndexTypeOfArray(paramType)
+	if r.ec.isArrayType(paramType) {
+		restType = r.ec.numberIndexTypeOfArray(paramType)
 	}
 	if ta.Flags(restType)&(checker.TypeFlagsAny|checker.TypeFlagsNever) == 0 {
 		return false
@@ -1697,7 +1695,7 @@ func (r *Relater) sourceHasRelatableShape(source TypeIndex) (bool, bool) {
 // hasCommonProperties mirrors checker.hasCommonProperties/isKnownProperty.
 func (r *Relater) hasCommonProperties(source, target TypeIndex) (bool, bool) {
 	ta := r.ec.arena()
-	src := r.apparentType(source)
+	src := r.ec.apparentTypeOf(source)
 	if _, bad := ta.IsUnsupported(src); bad {
 		return false, false
 	}
