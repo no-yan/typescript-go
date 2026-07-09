@@ -201,7 +201,7 @@ func (ec *ExprChecker) checkExpressionWorker(nr NodeRef) TypeIndex {
 	case ast.KindBinaryExpression:
 		return ec.checkBinaryExpression(nr)
 	case ast.KindConditionalExpression:
-		return ta.Unsupported("expr:conditional")
+		return ec.checkConditionalExpression(nr)
 	case ast.KindSpreadElement:
 		return ta.Unsupported("expr:spread")
 	case ast.KindOmittedExpression:

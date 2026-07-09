@@ -1054,6 +1054,23 @@ func (st *inferState) findLeftmostType(types []TypeIndex, kind RelationKind) (Ty
 	return candidate, true
 }
 
+// checkConditionalExpression mirrors the checker: the branches (narrowed by
+// the condition through the flow graph) union with subtype reduction.
+func (ec *ExprChecker) checkConditionalExpression(nr NodeRef) TypeIndex {
+	a := ec.tr.fileArena(nr.Arena)
+	ta := ec.arena()
+	e := a.AsConditionalExpression(nr.Node)
+	type1 := ec.CheckExpression(NodeRef{Arena: nr.Arena, Node: e.WhenTrue})
+	if _, bad := ta.IsUnsupported(type1); bad {
+		return type1
+	}
+	type2 := ec.CheckExpression(NodeRef{Arena: nr.Arena, Node: e.WhenFalse})
+	if _, bad := ta.IsUnsupported(type2); bad {
+		return type2
+	}
+	return ec.getUnionTypeSubtype([]TypeIndex{type1, type2})
+}
+
 // ── in-context signature instantiation (relation support) ───────────────────
 
 // canonicalSignature mirrors checker.getCanonicalSignature: unconstrained

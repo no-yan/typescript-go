@@ -203,6 +203,11 @@ interface GFn { <T>(x: T): T }
 declare function take(f: GFn): "g";
 declare const idf: <U>(u: U) => U;
 const i22 = take(idf);
+declare const flag: boolean;
+const c1 = flag ? maybe : "dflt";
+const c2 = flag ? "a" : 1;
+const c3 = maybe !== undefined ? maybe : "dflt";
+const c4 = flag ? E.A : E.B;
 export {};
 `,
 		},
@@ -228,9 +233,11 @@ export {};
 	},
 }
 
-// callProbeExprKind: everything the enum probes cover plus call/new sites.
+// callProbeExprKind: everything the enum probes cover plus call/new sites
+// and conditional expressions.
 func callProbeExprKind(k ast.Kind) bool {
-	return enumProbeExprKind(k) || k == ast.KindCallExpression || k == ast.KindNewExpression
+	return enumProbeExprKind(k) || k == ast.KindCallExpression || k == ast.KindNewExpression ||
+		k == ast.KindConditionalExpression
 }
 
 var allowedCallSkips = []string{
