@@ -375,7 +375,14 @@ func (ta *TypeArena) NewObjectType(objectFlags checker.ObjectFlags, symbol Symbo
 
 // Object returns a structured type's payload. The pointer is only valid
 // until the next pObject append (callers must not hold it across NewObjectType).
-func (ta *TypeArena) Object(t TypeIndex) *ObjectTypeSoa { return &ta.pObject[ta.Types[t].Payload] }
+// Payload indexes are per-kind: reading through the wrong kind would silently
+// alias another type's payload, so the kind is asserted.
+func (ta *TypeArena) Object(t TypeIndex) *ObjectTypeSoa {
+	if ta.Types[t].Kind != typeKindObject {
+		panic("TypeArena.Object on non-object type")
+	}
+	return &ta.pObject[ta.Types[t].Payload]
+}
 
 // IsObject reports whether t is a structured object type.
 func (ta *TypeArena) IsObject(t TypeIndex) bool { return ta.Types[t].Kind == typeKindObject }

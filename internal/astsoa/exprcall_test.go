@@ -203,6 +203,10 @@ interface GFn { <T>(x: T): T }
 declare function take(f: GFn): "g";
 declare const idf: <U>(u: U) => U;
 const i22 = take(idf);
+interface HasAB { a: { c: number }; b: string }
+declare function propPrim<T>(x: { a: T; b: string }): T;
+declare const hab: HasAB;
+const i23 = propPrim(hab);
 declare const flag: boolean;
 const c1 = flag ? maybe : "dflt";
 const c2 = flag ? "a" : 1;

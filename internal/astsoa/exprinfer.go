@@ -533,6 +533,13 @@ func (ec *ExprChecker) propertyOfObjectType(t TypeIndex, name GStrIndex) SymbolR
 func (st *inferState) inferFromProperties(source, target TypeIndex) {
 	ec := st.ec
 	ta := ec.arena()
+	// getPropertiesOfObjectType: non-object types have no properties. The
+	// oracle reaches here with such targets too (couldContainTypeVariables is
+	// a conservative pre-filter) and no-ops the same way.
+	if !ta.IsObject(target) {
+		return
+	}
+	ec.tr.ResolveMembers(target)
 	for _, targetProp := range ta.Props(target) {
 		if ec.ps.FlagsOf(targetProp)&ast.SymbolFlagsPrototype != 0 {
 			continue

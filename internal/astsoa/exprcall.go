@@ -278,13 +278,11 @@ func (ec *ExprChecker) chooseOverload(nr NodeRef, candidates []SigIndex, args []
 			// A generic non-array rest type may change arity under
 			// instantiation; such rest types are unported shapes.
 			if sup := ec.hasNonArrayRestType(candidate); sup {
-				println("DBG sup from nonArrayRest") // DBG
 				return 0, false, true
 			}
 		}
 		applicable, sup := ec.isSignatureApplicable(nr, args, checkCandidate, kind)
 		if sup {
-			println("DBG sup from isSignatureApplicable") // DBG
 			return 0, false, true
 		}
 		if applicable {
