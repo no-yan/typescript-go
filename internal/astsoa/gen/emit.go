@@ -94,8 +94,8 @@ import (
 
 `)
 	// Arena struct
-	b.WriteString("// Arena holds one file's AST as pointer-free arrays. strs is the intern\n// table for Strings (string-keyed, so it is the one scannable part; see\n// design doc §2.4).\ntype Arena struct {\n")
-	b.WriteString("\tHeaders  []NodeHeader\n\tLists    []List\n\tChildren []NodeIndex\n\tStrings  []string\n\tstrs     map[string]StrIndex\n\n")
+	b.WriteString("// Arena holds one file's AST as pointer-free arrays. Interned strings live\n// in one byte slab plus offsets (no per-entry headers for the GC to scan);\n// strs is the intern table (string-keyed, so it is the one scannable part;\n// see design doc §2.4).\ntype Arena struct {\n")
+	b.WriteString("\tHeaders  []NodeHeader\n\tLists    []List\n\tChildren []NodeIndex\n\tstrData  []byte   // interned string bytes, concatenated\n\tstrOff   []uint32 // string i spans strData[strOff[i]:strOff[i+1]]\n\tstrs     map[string]StrIndex\n\n")
 	for _, ed := range defs {
 		fmt.Fprintf(&b, "\t%s []%s\n", sliceName(ed.def.Name), soaTypeName(ed.def.Name))
 	}

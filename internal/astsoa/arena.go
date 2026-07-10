@@ -8,6 +8,8 @@ package astsoa
 //go:generate go run ./gen -schema ../../_scripts/ast.json -out .
 
 import (
+	"unsafe"
+
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/core"
 )
@@ -67,8 +69,18 @@ func (a *Arena) visitList(li ListIndex, v Visitor) bool {
 // sentinel at index 0).
 func (a *Arena) NodeCount() int { return len(a.Headers) - 1 }
 
-// String resolves an interned string.
-func (a *Arena) String(i StrIndex) string { return a.Strings[i] }
+// String resolves an interned string as a zero-copy view into the slab.
+// Safe because strData is append-only (existing bytes are never mutated).
+func (a *Arena) String(i StrIndex) string {
+	start, end := a.strOff[i], a.strOff[i+1]
+	if start == end {
+		return ""
+	}
+	return unsafe.String(&a.strData[start], end-start)
+}
+
+// NumStrings returns the interned string count, including the "" sentinel.
+func (a *Arena) NumStrings() int { return len(a.strOff) - 1 }
 
 // ── Header getters ─────────────────────────────────────────────────────────
 
@@ -105,9 +117,12 @@ func (a *Arena) Intern(s string) StrIndex {
 	if i, ok := a.strs[s]; ok {
 		return i
 	}
-	i := StrIndex(len(a.Strings))
-	a.Strings = append(a.Strings, s)
-	a.strs[s] = i
+	i := StrIndex(len(a.strOff) - 1)
+	a.strData = append(a.strData, s...)
+	a.strOff = append(a.strOff, uint32(len(a.strData)))
+	// Key with the slab-backed copy so the map never retains the caller's
+	// backing buffer (e.g. a whole source text).
+	a.strs[a.String(i)] = i
 	return i
 }
 
@@ -133,7 +148,7 @@ func FromSourceFile(f *ast.SourceFile) *Arena {
 	// Sentinels: index 0 means nil for nodes, lists, and strings.
 	a.Headers = append(a.Headers, NodeHeader{})
 	a.Lists = append(a.Lists, List{})
-	a.Strings = append(a.Strings, "")
+	a.strOff = append(a.strOff, 0, 0) // the "" sentinel at StrIndex 0
 
 	b := &builder{a: a, idx: make(map[*ast.Node]NodeIndex)}
 	root := f.AsNode()

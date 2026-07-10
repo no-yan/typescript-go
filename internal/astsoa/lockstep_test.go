@@ -199,7 +199,7 @@ func TestLockstepWalk(t *testing.T) {
 			for m, count := range mismatches {
 				t.Errorf("%d× %s", count, m)
 			}
-			t.Logf("%s: %d nodes, %d kinds, %d strings, %d lists", c.name, totalNodes, len(kindsSeen), len(a.Strings)-1, len(a.Lists)-1)
+			t.Logf("%s: %d nodes, %d kinds, %d strings, %d lists", c.name, totalNodes, len(kindsSeen), a.NumStrings()-1, len(a.Lists)-1)
 		})
 	}
 }

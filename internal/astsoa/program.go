@@ -1,6 +1,8 @@
 package astsoa
 
 import (
+	"unsafe"
+
 	"github.com/microsoft/typescript-go/internal/ast"
 )
 
@@ -72,7 +74,8 @@ type ProgramSymbols struct {
 	Files []*BoundFile // indexed by ArenaId; Files[0] == nil
 
 	gstrs  map[string]GStrIndex
-	gnames []string
+	gdata  []byte   // interned string bytes, concatenated
+	goff   []uint32 // string g spans gdata[goff[g]:goff[g+1]]
 	strMap [][]GStrIndex // per ArenaId: dense StrIndex → GStrIndex
 
 	PSymbols []PSymbolData
@@ -115,7 +118,7 @@ func BuildProgramSymbols(files []*BoundFile) *ProgramSymbols {
 	ps := &ProgramSymbols{
 		Files:    append([]*BoundFile{nil}, files...),
 		gstrs:    map[string]GStrIndex{"": 0},
-		gnames:   []string{""},
+		goff:     []uint32{0, 0}, // the "" sentinel at GStrIndex 0
 		PSymbols: make([]PSymbolData, 1),
 		PDecls:   make([]pdeclLink, 1),
 		PTables:  make([]map[GStrIndex]SymbolRef, 1),
@@ -128,10 +131,10 @@ func BuildProgramSymbols(files []*BoundFile) *ProgramSymbols {
 	}
 	ps.strMap = make([][]GStrIndex, len(ps.Files))
 	for aid := 1; aid < len(ps.Files); aid++ {
-		strs := ps.Files[aid].Arena.Strings
-		m := make([]GStrIndex, len(strs))
-		for si, s := range strs {
-			m[si] = ps.Intern(s)
+		a := ps.Files[aid].Arena
+		m := make([]GStrIndex, a.NumStrings())
+		for si := range m {
+			m[si] = ps.Intern(a.String(StrIndex(si)))
 		}
 		ps.strMap[aid] = m
 	}
@@ -225,17 +228,27 @@ func (ps *ProgramSymbols) Intern(s string) GStrIndex {
 	if i, ok := ps.gstrs[s]; ok {
 		return i
 	}
-	i := GStrIndex(len(ps.gnames))
-	ps.gnames = append(ps.gnames, s)
-	ps.gstrs[s] = i
+	i := GStrIndex(len(ps.goff) - 1)
+	ps.gdata = append(ps.gdata, s...)
+	ps.goff = append(ps.goff, uint32(len(ps.gdata)))
+	// Key with the slab-backed copy so the map never retains the caller's
+	// backing buffer.
+	ps.gstrs[ps.GString(i)] = i
 	return i
 }
 
 // GStr converts a per-file interned string to the program-wide index.
 func (ps *ProgramSymbols) GStr(aid ArenaId, s StrIndex) GStrIndex { return ps.strMap[aid][s] }
 
-// GString resolves a program-wide interned string.
-func (ps *ProgramSymbols) GString(g GStrIndex) string { return ps.gnames[g] }
+// GString resolves a program-wide interned string as a zero-copy view into
+// the slab. Safe because gdata is append-only.
+func (ps *ProgramSymbols) GString(g GStrIndex) string {
+	start, end := ps.goff[g], ps.goff[g+1]
+	if start == end {
+		return ""
+	}
+	return unsafe.String(&ps.gdata[start], end-start)
+}
 
 func (ps *ProgramSymbols) table(t PTableIndex) map[GStrIndex]SymbolRef { return ps.PTables[t] }
 

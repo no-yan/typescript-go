@@ -144,9 +144,9 @@ func TestIntegratedGCCycle(t *testing.T) {
 	ps.gstrs = nil
 	gcCycle("-interners")
 	for _, bf := range ps.Files[1:] {
-		bf.Arena.Strings = nil
+		bf.Arena.strData, bf.Arena.strOff = nil, nil
 	}
-	ps.gnames = nil
+	ps.gdata, ps.goff = nil, nil
 	gcCycle("-strtables")
 
 	// SOA_HEAPPROF=<path> dumps the checked-arena live set for scan-source
